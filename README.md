@@ -24,7 +24,7 @@ Version: 0.1.0. Status: under active development (not yet on CRAN).
 
 ```r
 # install.packages("remotes")
-remotes::install_github("jiewenTsai/jaba.ir", ref = "refactor/gllvam-2026-12-28")
+remotes::install_github("jiewenTsai/jaba.ir")
 remotes::install_github("jiewenTsai/jaba.nuts")
 ```
 
