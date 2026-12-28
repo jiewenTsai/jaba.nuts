@@ -25,6 +25,7 @@ nuts(
   init = "random",
   start = NULL,
   refresh = 0L,
+  align = TRUE,
   ...
 )
 
@@ -59,6 +60,9 @@ Stan's \code{control} list.}
 \item{start}{Optional named list of natural-scale starting values.}
 \item{refresh}{Integer progress print frequency passed to Stan (default
 \code{0L}, silent).}
+\item{align}{Logical; if \code{TRUE} (default), automatically aligns draws
+across chains for detected graph symmetries (label-switching, sign-flipping,
+and orthogonal Procrustes rotation) via \code{jaba.ir::align_draws()}.}
 \item{...}{Unused; unknown arguments or \code{objective} raise an error.}
 \item{x}{A fitted \code{jaba_nuts_fit} object returned by \code{fit(g, nuts(...))}.}
 \item{include_random}{Logical; if \code{TRUE} on a \code{laplace = TRUE} fit,

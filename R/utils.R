@@ -240,6 +240,17 @@ nuts_make_eval_env <- function(data, model_env = NULL) {
   assign("matrix", RTMB::matrix, envir = env)
   assign("diag", nuts_ad_diag, envir = env)
   assign("inprod", function(a, b) sum(a * b), envir = env)
+  assign("prod", function(x, ..., na.rm = FALSE) {
+    if (length(list(...)) == 0L && length(dim(x)) == 2L) {
+      nc <- ncol(x)
+      out <- x[, 1L]
+      if (nc >= 2L) {
+        for (k in 2L:nc) out <- out * x[, k]
+      }
+      return(out)
+    }
+    base::prod(x, ..., na.rm = na.rm)
+  }, envir = env)
   assign("pow", function(a, b) a^b, envir = env)
   assign("inverse", function(x) solve(x), envir = env)
   assign("logdet", nuts_ad_logdet, envir = env)

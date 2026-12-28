@@ -50,6 +50,9 @@ print.jaba_nuts_fit <- function(x, digits = 4L, ...) {
   if (length(x$disc_latents) > 0L) {
     cat(sprintf("  Summed-out discrete latents: %s\n", paste(x$disc_latents, collapse = ", ")))
   }
+  if (!is.null(x$alignment) && isTRUE(x$alignment$n_swapped_draws > 0L)) {
+    cat(sprintf("  Symmetry alignment: %s\n", x$alignment$summary))
+  }
   cat(sprintf(
     "  Diagnostics: divergent = %d, max_treedepth = %d, max R-hat = %.4f, min bulk ESS = %.0f\n",
     d$divergent, d$max_treedepth_hits, d$max_rhat, d$min_ess_bulk

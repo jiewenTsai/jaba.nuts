@@ -41,6 +41,9 @@
 #'   parameters.
 #' @param refresh Integer progress print frequency passed to Stan (default `0L`,
 #'   silent).
+#' @param align Logical; if `TRUE` (default), automatically aligns draws across
+#'   chains for detected graph symmetries (label-switching, sign-flipping, and
+#'   orthogonal Procrustes rotation) via [jaba.ir::align_draws()].
 #' @param ... Unused; passing `objective` or unknown arguments raises an error.
 #' @return A method object of class `c("jaba_method_nuts_tmb", "jaba_method_nuts", "jaba_method")`
 #'   for [jaba.ir::fit()].
@@ -49,7 +52,7 @@ nuts <- function(draws = 1000L, warmup = 1000L, chains = 4L, seed = 1L,
                  laplace = FALSE, random = NULL, cores = 1L,
                  adapt_delta = NULL, max_treedepth = NULL,
                  control = list(), init = "random", start = NULL,
-                 refresh = 0L, ...) {
+                 refresh = 0L, align = TRUE, ...) {
   jaba.ir::graph_method_dots("nuts", ...)
   if (!is.numeric(draws) || length(draws) != 1L || is.na(draws) || draws < 1) {
     stop("nuts(): `draws` must be a positive integer", call. = FALSE)
@@ -79,7 +82,8 @@ nuts <- function(draws = 1000L, warmup = 1000L, chains = 4L, seed = 1L,
       control = control,
       init = init,
       start = start,
-      refresh = as.integer(refresh)
+      refresh = as.integer(refresh),
+      align = isTRUE(align)
     ),
     capabilities = list(
       mode = "mcmc",
@@ -395,6 +399,22 @@ fit_graph.jaba_method_nuts_tmb <- function(method, g) {
   nat_names <- colnames(nat_draws)
   n_nat <- ncol(nat_draws)
 
+  # Automatic multi-chain symmetry alignment (label-switching, sign-flipping, Procrustes)
+  align_info <- NULL
+  if (isTRUE(a$align) && n_nat > 0L) {
+    lp_vec <- NULL
+    par_dimnames <- dimnames(raw_arr)[[3L]]
+    if (!is.null(par_dimnames) && "lp__" %in% par_dimnames) {
+      lp_mat <- raw_arr[, , "lp__", drop = TRUE]
+      lp_vec <- if (is.matrix(lp_mat)) as.numeric(lp_mat) else as.numeric(lp_mat)
+    }
+    aligned <- jaba.ir::align_draws(g, nat_draws, chains = n_chains, log_post = lp_vec)
+    align_info <- attr(aligned, "alignment")
+    attr(aligned, "alignment") <- NULL
+    nat_draws <- aligned
+    nat_names <- colnames(nat_draws)
+  }
+
   # Reshape natural draws back to [iter, chain, par] for exact Rhat / bulk ESS / tail ESS
   nat_arr <- array(NA_real_, dim = c(n_iter_keep, n_chains, n_nat),
                    dimnames = list(NULL, NULL, nat_names))
@@ -482,6 +502,7 @@ fit_graph.jaba_method_nuts_tmb <- function(method, g) {
       random_summary = if (!is.null(laplace_rec)) laplace_rec$random_summary else NULL,
       random_draws = if (!is.null(laplace_rec)) laplace_rec$random_draws else NULL,
       worlds_idx = if (!is.null(laplace_rec)) laplace_rec$worlds_idx else NULL,
+      alignment = align_info,
       converged = (sdiag$divergent == 0L) && (is.na(diagnostics$max_rhat) || diagnostics$max_rhat < 1.05)
     ),
     class = "jaba_nuts_fit"

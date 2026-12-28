@@ -64,17 +64,140 @@ nuts_eval_dim_expr <- function(dim_expr, g, static_env) {
   NULL
 }
 
-# Find all nodes that transitively depend on a given source node
-nuts_downstream_nodes <- function(nodes, topo, source_var) {
-  deps <- character(0)
+# Extract symbol names appearing unsubscripted (outside `[...]`) in an R expression
+nuts_bare_vars <- function(expr) {
+  out <- character(0)
+  walk <- function(e) {
+    if (is.name(e)) {
+      nm <- as.character(e)
+      if (nzchar(nm)) out <<- c(out, nm)
+      return(invisible(NULL))
+    }
+    if (!is.call(e)) return(invisible(NULL))
+    fn <- e[[1L]]
+    if (is.name(fn) && identical(as.character(fn), "[")) {
+      return(invisible(NULL))
+    }
+    args <- as.list(e)[-1L]
+    for (a in args) {
+      if (!missing(a)) walk(a)
+    }
+  }
+  walk(expr)
+  unique(out)
+}
+
+# Analyze whether an expression needs column-wise broadcasting against a (n_u, K) layout
+nuts_analyze_col_broadcast <- function(expr, probe_env, n_u, K_known = NULL) {
+  bvars <- nuts_bare_vars(expr)
+  col_vars <- character(0)
+  mat_vars <- character(0)
+
+  if (!is.null(K_known)) {
+    for (bv in bvars) {
+      if (!exists(bv, envir = probe_env, inherits = TRUE)) next
+      val <- get(bv, envir = probe_env, inherits = TRUE)
+      if (!is.numeric(val)) next
+      d <- dim(val)
+      if (!is.null(d) && length(d) == 2L && d[1L] == n_u && d[2L] == K_known) {
+        mat_vars <- c(mat_vars, bv)
+      } else if (is.null(d) && length(val) == K_known && (K_known != n_u)) {
+        col_vars <- c(col_vars, bv)
+      }
+    }
+    return(list(K = as.integer(K_known), col_vars = col_vars, mat_vars = mat_vars,
+                use_broadcast = (length(col_vars) > 0L || length(mat_vars) > 0L)))
+  }
+
+  # Unknown K (e.g., 1D categorical p = / logit =): check for bare category-axis vectors in a call
+  if (is.call(expr) && length(bvars) > 0L) {
+    cand_vars <- character(0)
+    cand_lens <- integer(0)
+    for (bv in bvars) {
+      if (!exists(bv, envir = probe_env, inherits = TRUE)) next
+      val <- get(bv, envir = probe_env, inherits = TRUE)
+      if (!is.numeric(val)) next
+      d <- dim(val)
+      if (is.null(d) && length(val) > 1L && length(val) != n_u) {
+        cand_vars <- c(cand_vars, bv)
+        cand_lens <- c(cand_lens, length(val))
+      }
+    }
+    if (length(cand_vars) > 0L && length(unique(cand_lens)) == 1L && cand_lens[1L] >= 2L) {
+      K_c <- as.integer(cand_lens[1L])
+      for (bv in bvars) {
+        if (!exists(bv, envir = probe_env, inherits = TRUE)) next
+        val <- get(bv, envir = probe_env, inherits = TRUE)
+        d <- dim(val)
+        if (!is.null(d) && length(d) == 2L && d[1L] == n_u && d[2L] == K_c) {
+          mat_vars <- c(mat_vars, bv)
+        }
+      }
+      e1 <- new.env(parent = probe_env)
+      for (cv in cand_vars) assign(cv, get(cv, envir = probe_env, inherits = TRUE)[1L], envir = e1)
+      for (mv in mat_vars) assign(mv, get(mv, envir = probe_env, inherits = TRUE)[, 1L], envir = e1)
+      v1 <- tryCatch(eval(expr, envir = e1), error = function(e) NULL)
+      if (!is.null(v1) && is.numeric(v1) && length(v1) %in% c(1L, n_u)) {
+        return(list(K = K_c, col_vars = cand_vars, mat_vars = mat_vars, use_broadcast = TRUE))
+      }
+    }
+  }
+
+  # Direct evaluation in probe_env (covers 1D simplex vectors, matrix slices like wl[h[school], ], cbind, etc.)
+  val_c <- tryCatch(eval(expr, envir = probe_env), error = function(e) NULL)
+  K_c <- NULL
+  if (!is.null(val_c) && is.numeric(val_c)) {
+    d_c <- dim(val_c)
+    K_c <- if (!is.null(d_c) && length(d_c) >= 2L) as.integer(utils::tail(d_c, 1L)) else as.integer(length(val_c))
+  }
+  list(K = K_c, col_vars = character(0), mat_vars = character(0), use_broadcast = FALSE)
+}
+
+# Evaluate a column-broadcast expression for a single column k in 1..K (AD-safe)
+nuts_eval_col_arg <- function(expr, env, k, col_vars, mat_vars) {
+  if (length(col_vars) > 0L || length(mat_vars) > 0L) {
+    e_k <- new.env(parent = env)
+    for (cv in col_vars) assign(cv, get(cv, envir = env, inherits = TRUE)[k], envir = e_k)
+    for (mv in mat_vars) assign(mv, get(mv, envir = env, inherits = TRUE)[, k], envir = e_k)
+    return(eval(expr, envir = e_k))
+  }
+  val <- eval(expr, envir = env)
+  d <- dim(val)
+  if (!is.null(d) && length(d) == 2L) return(val[, k])
+  val
+}
+
+# Evaluate a categorical p=/logit= expression, applying column broadcasting if needed (AD-safe)
+nuts_eval_cat_arg <- function(expr, env, n_u, bc_info) {
+  c <- RTMB::ADoverload("c")
+  if (!isTRUE(bc_info$use_broadcast)) {
+    return(eval(expr, envir = env))
+  }
+  K_c <- bc_info$K
+  cols <- lapply(seq_len(K_c), function(k) {
+    nuts_bcast(nuts_eval_col_arg(expr, env, k, bc_info$col_vars, bc_info$mat_vars), n_u)
+  })
+  all_v <- do.call(c, cols)
+  if (inherits(all_v, "advector")) RTMB::matrix(all_v, n_u, K_c) else matrix(all_v, n_u, K_c)
+}
+
+# Find nodes whose value or log-density directly depends on discrete latent `source_var`.
+# Propagates transitively through deterministic nodes (`<-`) and other discrete latents,
+# and STOPS at continuous stochastic and observed nodes (whose values are fixed on the tape).
+nuts_disc_downstream <- function(nodes, topo, source_var, disc_latents) {
+  propagators <- source_var
+  affected <- character(0)
   for (v in topo) {
     if (identical(v, source_var)) next
     reads_v <- unique(vapply(nodes[[v]]$reads %||% list(), function(r) r$var, character(1)))
-    if (source_var %in% reads_v || any(reads_v %in% deps)) {
-      deps <- c(deps, v)
+    if (any(reads_v %in% propagators)) {
+      affected <- c(affected, v)
+      if (identical(nodes[[v]]$op, "<-") || (v %in% disc_latents)) {
+        propagators <- c(propagators, v)
+      }
     }
   }
-  deps
+  affected
 }
 
 # Find the index column mapping rows of target node `ov` to units of discrete latent `z`
@@ -296,8 +419,9 @@ nuts_compile_graph <- function(g, laplace = FALSE, random = NULL) {
          call. = FALSE)
   }
 
-  # Precompute missing-value masks for observed nodes
+  # Precompute missing-value and censoring masks for observed nodes
   obs_masks <- list()
+  censor_masks <- list()
   for (v in obs_vars) {
     y_raw <- data_norm[[v]]
     if (anyNA(y_raw)) {
@@ -306,6 +430,35 @@ nuts_compile_graph <- function(g, laplace = FALSE, random = NULL) {
     } else {
       obs_masks[[v]] <- list(has_na = FALSE, ok = seq_along(y_raw), n_all = length(y_raw), y_obs = y_raw)
     }
+    peeled_v <- node_peeled[[v]]
+    if (!is.null(peeled_v$censor)) {
+      om <- obs_masks[[v]]
+      y_o <- as.numeric(om$y_obs)
+      n_all <- om$n_all
+      lo_raw <- if (!is.null(peeled_v$censor$lower_expr)) {
+        as.numeric(eval(peeled_v$censor$lower_expr, envir = static_env))
+      } else {
+        -Inf
+      }
+      hi_raw <- if (!is.null(peeled_v$censor$upper_expr)) {
+        as.numeric(eval(peeled_v$censor$upper_expr, envir = static_env))
+      } else {
+        Inf
+      }
+      lo_vec <- rep_len(lo_raw, n_all)[om$ok]
+      hi_vec <- rep_len(hi_raw, n_all)[om$ok]
+      if (any(lo_vec >= hi_vec)) {
+        stop(sprintf("jaba.nuts: censor() for `%s` requires lower < upper", v), call. = FALSE)
+      }
+      censor_masks[[v]] <- list(
+        lo = lo_vec,
+        hi = hi_vec,
+        idx_lo = which(y_o <= lo_vec),
+        idx_hi = which(y_o >= hi_vec),
+        idx_unc = which(y_o > lo_vec & y_o < hi_vec),
+        n_obs = length(y_o)
+      )
+    }
   }
 
   # Precompute discrete marginalization plans with sparse aggregation matrices S_ov
@@ -313,76 +466,93 @@ nuts_compile_graph <- function(g, laplace = FALSE, random = NULL) {
   disc_covered <- character(0)
 
   if (length(disc_latents) > 0L) {
-    # Map each discrete latent to its downstream nodes
-    down_map <- lapply(stats::setNames(disc_latents, disc_latents), function(z) {
-      nuts_downstream_nodes(nodes, topo, z)
-    })
-    # Group discrete latents that share any downstream node
-    assigned <- stats::setNames(rep(FALSE, length(disc_latents)), disc_latents)
-    for (z0 in disc_latents) {
-      if (assigned[[z0]]) next
-      comp <- z0
-      assigned[[z0]] <- TRUE
-      changed <- TRUE
-      while (changed) {
-        changed <- FALSE
-        comp_down <- unique(unlist(down_map[comp], use.names = FALSE))
-        for (z1 in disc_latents) {
-          if (assigned[[z1]]) next
-          if (length(intersect(comp_down, down_map[[z1]])) > 0L) {
-            comp <- c(comp, z1)
-            assigned[[z1]] <- TRUE
-            changed <- TRUE
+    # Build a numeric probe environment with exact parameter & upstream discrete shapes
+    # so category counts and column-broadcast patterns can be inferred for arbitrary expressions.
+    probe_env <- new.env(parent = static_env)
+    for (v in topo) {
+      if (v %in% cont_unknowns) {
+        tr <- transforms[[v]]
+        assign(v, tr$backward(numeric(tr$u_len))$x, envir = probe_env)
+      } else if (v %in% disc_latents) {
+        dm <- node_dims[[v]]
+        init_d <- if (length(dm) >= 2L) array(1L, dim = dm) else rep.int(1L, dm[1L])
+        assign(v, init_d, envir = probe_env)
+      } else if (v %in% determ_vars) {
+        val_d <- tryCatch(eval(nodes[[v]]$rhs, envir = probe_env), error = function(e) NULL)
+        if (!is.null(val_d)) assign(v, val_d, envir = probe_env)
+      }
+    }
+
+    # Helper to build metadata for a single discrete latent node z
+    build_z_info <- function(z) {
+      nd_z <- nodes[[z]]
+      dm_z <- as.integer(node_dims[[z]])
+      if (length(dm_z) > 2L) {
+        stop(sprintf("jaba.nuts: discrete latent `%s` with >2 dimensions is not supported", z),
+             call. = FALSE)
+      }
+      is_2d <- (length(dm_z) == 2L && dm_z[2L] > 1L)
+      n_u <- if (is_2d) dm_z[1L] else as.integer(prod(dm_z))
+
+      if (nd_z$dist %in% c("bernoulli", "bern")) {
+        if (is_2d) {
+          K_cols <- dm_z[2L]
+          if (K_cols > 12L) {
+            stop(sprintf("jaba.nuts: 2D binary discrete latent `%s` has K = %d columns (2^%d states exceeds limit)",
+                         z, K_cols, K_cols), call. = FALSE)
           }
+          state_mat <- as.matrix(expand.grid(rep(list(c(0L, 1L)), K_cols), KEEP.OUT.ATTRS = FALSE))
+          arg_bc <- lapply(nd_z$args, function(ae) {
+            nuts_analyze_col_broadcast(ae, probe_env, n_u = n_u, K_known = K_cols)
+          })
+          return(list(
+            name = z, dist = nd_z$dist, n_u = n_u, is_2d = TRUE, K_cols = K_cols,
+            n_states = nrow(state_mat), state_mat = state_mat, arg_bc = arg_bc
+          ))
         }
+        return(list(
+          name = z, dist = nd_z$dist, n_u = n_u, is_2d = FALSE, K_cols = 1L,
+          n_states = 2L, states = c(0L, 1L), arg_bc = NULL
+        ))
       }
 
-      # Determine states and unit count for each z in this component
-      z_info <- lapply(stats::setNames(comp, comp), function(z) {
-        nd_z <- nodes[[z]]
-        n_u <- as.integer(prod(node_dims[[z]]))
-        if (nd_z$dist %in% c("bernoulli", "bern")) {
-          states <- c(0L, 1L)
-        } else if (nd_z$dist %in% c("categorical", "cat")) {
-          prob_e <- nd_z$args$p %||% nd_z$args$logit
-          K_c <- NULL
-          if (is.name(prob_e) && as.character(prob_e) %in% names(node_dims)) {
-            K_c <- utils::tail(node_dims[[as.character(prob_e)]], 1L)
-          } else {
-            val_c <- tryCatch(eval(prob_e, envir = static_env), error = function(e) NULL)
-            if (!is.null(val_c)) {
-              d_c <- dim(val_c)
-              K_c <- if (!is.null(d_c)) utils::tail(d_c, 1L) else length(val_c)
-            }
-          }
-          if (is.null(K_c) || K_c < 2L) {
-            stop(sprintf("jaba.nuts: could not determine number of categories for discrete latent `%s`", z),
-                 call. = FALSE)
-          }
-          states <- seq_len(as.integer(K_c))
-        } else {
-          stop(sprintf("jaba.nuts: discrete marginalization of `%s` (%s) is not supported; use categorical() or bernoulli()",
-                       z, nd_z$dist), call. = FALSE)
+      if (nd_z$dist %in% c("categorical", "cat")) {
+        if (is_2d) {
+          stop(sprintf("jaba.nuts: 2D categorical discrete latent `%s` is not supported", z),
+               call. = FALSE)
         }
-        list(name = z, n_u = n_u, states = states)
-      })
-
-      n_u_vals <- unique(vapply(z_info, function(zi) zi$n_u, integer(1)))
-      if (length(n_u_vals) != 1L) {
-        stop(sprintf("jaba.nuts: coupled discrete latents (%s) must share the same unit dimension",
-                     paste(comp, collapse = ", ")), call. = FALSE)
+        arg_nm <- if (!is.null(nd_z$args$p)) "p" else "logit"
+        prob_e <- nd_z$args[[arg_nm]]
+        bc_info <- nuts_analyze_col_broadcast(prob_e, probe_env, n_u = n_u, K_known = NULL)
+        K_c <- bc_info$K
+        if (is.null(K_c) || is.na(K_c) || K_c < 2L) {
+          stop(sprintf("jaba.nuts: could not determine number of categories for discrete latent `%s`", z),
+               call. = FALSE)
+        }
+        return(list(
+          name = z, dist = nd_z$dist, n_u = n_u, is_2d = FALSE, K_cols = 1L,
+          n_states = as.integer(K_c), states = seq_len(as.integer(K_c)),
+          cat_arg_nm = arg_nm, cat_bc = bc_info
+        ))
       }
-      n_u <- n_u_vals[1L]
 
-      comp_down <- intersect(topo, unique(unlist(down_map[comp], use.names = FALSE)))
-      dep_determ <- intersect(comp_down, determ_vars)
-      dep_stoch <- setdiff(comp_down, determ_vars)
+      stop(sprintf("jaba.nuts: discrete marginalization of `%s` (%s) is not supported; use categorical() or bernoulli()",
+                   z, nd_z$dist), call. = FALSE)
+    }
 
-      # Precompute sparse indicator matrix S_ov for each downstream stochastic node
+    # Helper to compute expected log-density row count of stochastic node `ov`
+    stoch_row_count <- function(ov) {
+      dm <- as.integer(node_dims[[ov]])
+      if (identical(nodes[[ov]]$dist, "multi_normal") && length(dm) == 2L) return(dm[1L])
+      as.integer(prod(dm))
+    }
+
+    # Helper to build sparse aggregation matrices S_ov for a list of stochastic nodes
+    build_S_list <- function(z_ref, dep_stoch, n_u) {
       S_list <- list()
       for (ov in dep_stoch) {
-        n_ov_all <- as.integer(prod(node_dims[[ov]]))
-        u_idx <- nuts_find_unit_index(g, comp[1L], ov, n_u, n_ov_all, data_norm)
+        n_ov_all <- stoch_row_count(ov)
+        u_idx <- nuts_find_unit_index(g, z_ref, ov, n_u, n_ov_all, data_norm)
         if (ov %in% obs_vars && obs_masks[[ov]]$has_na) {
           u_idx <- u_idx[obs_masks[[ov]]$ok]
         }
@@ -391,17 +561,138 @@ nuts_compile_graph <- function(g, laplace = FALSE, random = NULL) {
           dims = c(n_u, length(u_idx))
         )
       }
+      S_list
+    }
 
-      state_grid <- expand.grid(lapply(z_info, function(zi) zi$states), KEEP.OUT.ATTRS = FALSE)
-      disc_plans[[length(disc_plans) + 1L]] <- list(
-        vars = comp,
-        n_u = n_u,
-        state_grid = state_grid,
-        dep_determ = dep_determ,
-        dep_stoch = dep_stoch,
-        S_list = S_list
-      )
-      disc_covered <- c(disc_covered, comp, comp_down)
+    # Map each discrete latent to its Markov-blanket downstream nodes
+    down_map <- lapply(stats::setNames(disc_latents, disc_latents), function(z) {
+      nuts_disc_downstream(nodes, topo, z, disc_latents)
+    })
+
+    # Group discrete latents that share any downstream node or directly feed each other
+    assigned <- stats::setNames(rep(FALSE, length(disc_latents)), disc_latents)
+    for (z0 in disc_latents) {
+      if (assigned[[z0]]) next
+      comp <- z0
+      assigned[[z0]] <- TRUE
+      changed <- TRUE
+      while (changed) {
+        changed <- FALSE
+        comp_reach <- unique(c(comp, unlist(down_map[comp], use.names = FALSE)))
+        for (z1 in disc_latents) {
+          if (assigned[[z1]]) next
+          z1_reach <- unique(c(z1, down_map[[z1]]))
+          if (length(intersect(comp_reach, z1_reach)) > 0L) {
+            comp <- c(comp, z1)
+            assigned[[z1]] <- TRUE
+            changed <- TRUE
+          }
+        }
+      }
+      comp <- intersect(topo, comp)
+      z_info <- lapply(stats::setNames(comp, comp), build_z_info)
+      n_u_vals <- unique(vapply(z_info, function(zi) zi$n_u, integer(1)))
+      comp_down_all <- intersect(topo, unique(unlist(down_map[comp], use.names = FALSE)))
+      comp_down_non_disc <- setdiff(comp_down_all, comp)
+
+      if (length(n_u_vals) == 1L) {
+        # Flat single-level marginalization (including coupled same-unit and 2D [N, K] binary)
+        n_u <- n_u_vals[1L]
+        dep_determ <- intersect(comp_down_non_disc, determ_vars)
+        dep_stoch <- setdiff(comp_down_non_disc, determ_vars)
+        S_list <- build_S_list(comp[1L], dep_stoch, n_u)
+        state_grid <- expand.grid(
+          lapply(z_info, function(zi) seq_len(zi$n_states)),
+          KEEP.OUT.ATTRS = FALSE
+        )
+        disc_plans[[length(disc_plans) + 1L]] <- list(
+          kind = "flat",
+          vars = comp,
+          z_info = z_info,
+          n_u = n_u,
+          state_grid = state_grid,
+          dep_determ = dep_determ,
+          dep_stoch = dep_stoch,
+          S_list = S_list
+        )
+      } else {
+        # Check for clean 2-level nested hierarchy (e.g., multilevel LCA: school h -> student z -> y)
+        outer_d <- Filter(function(z) {
+          !any(vapply(setdiff(comp, z), function(other) z %in% down_map[[other]], logical(1)))
+        }, comp)
+        inner_d <- setdiff(comp, outer_d)
+        n_out_vals <- unique(vapply(z_info[outer_d], function(zi) zi$n_u, integer(1)))
+        n_in_vals <- unique(vapply(z_info[inner_d], function(zi) zi$n_u, integer(1)))
+
+        if (length(outer_d) == 0L || length(inner_d) == 0L ||
+            length(n_out_vals) != 1L || length(n_in_vals) != 1L) {
+          stop(sprintf(
+            "jaba.nuts: coupled discrete latents (%s) must share one unit dimension or form a 2-level nested hierarchy",
+            paste(comp, collapse = ", ")
+          ), call. = FALSE)
+        }
+        n_out <- n_out_vals[1L]
+        n_in <- n_in_vals[1L]
+
+        # Map each inner discrete latent to the outer discrete unit level
+        in_to_out_list <- lapply(inner_d, function(zi_nm) {
+          nuts_find_unit_index(g, outer_d[1L], zi_nm, n_out, n_in, data_norm)
+        })
+        in_to_out <- in_to_out_list[[1L]]
+        if (length(in_to_out_list) > 1L &&
+            !all(vapply(in_to_out_list[-1L], identical, logical(1), in_to_out))) {
+          stop(sprintf(
+            "jaba.nuts: inner discrete latents (%s) must share the same parent unit index",
+            paste(inner_d, collapse = ", ")
+          ), call. = FALSE)
+        }
+        S_in_to_out <- Matrix::sparseMatrix(
+          i = in_to_out, j = seq_len(n_in), x = 1,
+          dims = c(n_out, n_in)
+        )
+
+        # Partition downstream non-discrete nodes into inner-dependent vs outer-only
+        inner_down <- intersect(topo, unique(unlist(down_map[inner_d], use.names = FALSE)))
+        inner_down <- setdiff(inner_down, comp)
+        outer_only <- setdiff(comp_down_non_disc, inner_down)
+
+        outer_determ <- intersect(outer_only, determ_vars)
+        outer_stoch <- setdiff(outer_only, determ_vars)
+        inner_determ <- intersect(inner_down, determ_vars)
+        inner_stoch <- setdiff(inner_down, determ_vars)
+
+        S_outer <- build_S_list(outer_d[1L], outer_stoch, n_out)
+        S_inner <- build_S_list(inner_d[1L], inner_stoch, n_in)
+
+        outer_grid <- expand.grid(
+          lapply(z_info[outer_d], function(zi) seq_len(zi$n_states)),
+          KEEP.OUT.ATTRS = FALSE
+        )
+        inner_grid <- expand.grid(
+          lapply(z_info[inner_d], function(zi) seq_len(zi$n_states)),
+          KEEP.OUT.ATTRS = FALSE
+        )
+
+        disc_plans[[length(disc_plans) + 1L]] <- list(
+          kind = "nested2",
+          outer_vars = outer_d,
+          inner_vars = inner_d,
+          outer_z_info = z_info[outer_d],
+          inner_z_info = z_info[inner_d],
+          n_out = n_out,
+          n_in = n_in,
+          outer_state_grid = outer_grid,
+          inner_state_grid = inner_grid,
+          outer_determ = outer_determ,
+          outer_stoch = outer_stoch,
+          inner_determ = inner_determ,
+          inner_stoch = inner_stoch,
+          S_outer = S_outer,
+          S_inner = S_inner,
+          S_in_to_out = S_in_to_out
+        )
+      }
+      disc_covered <- c(disc_covered, comp, comp_down_non_disc)
     }
   }
 
@@ -433,6 +724,13 @@ nuts_compile_graph <- function(g, laplace = FALSE, random = NULL) {
           extra_v$cov_log_det <- extra_map[[cnm]]$log_det
         }
       }
+      if (is.name(nd$args$prec)) {
+        cnm <- as.character(nd$args$prec)
+        if (!is.null(extra_map[[cnm]]$L)) {
+          extra_v$prec_L <- extra_map[[cnm]]$L
+          extra_v$prec_log_det <- extra_map[[cnm]]$log_det
+        }
+      }
     }
 
     if (v %in% obs_vars) {
@@ -442,6 +740,28 @@ nuts_compile_graph <- function(g, laplace = FALSE, random = NULL) {
         args_val <- lapply(args_val, nuts_subset_obs, obs_ok = om$ok, n_all = om$n_all)
         lo_val <- nuts_subset_obs(lo_val, om$ok, om$n_all)
         hi_val <- nuts_subset_obs(hi_val, om$ok, om$n_all)
+      }
+      cm <- censor_masks[[v]]
+      if (!is.null(cm)) {
+        `[<-` <- RTMB::ADoverload("[<-")
+        is_ad <- any(vapply(args_val, inherits, logical(1), "advector"))
+        lp_c <- if (is_ad) RTMB::AD(numeric(cm$n_obs)) else numeric(cm$n_obs)
+        if (length(cm$idx_unc) > 0L) {
+          a_u <- lapply(args_val, nuts_subset_obs, obs_ok = cm$idx_unc, n_all = cm$n_obs)
+          lo_u <- nuts_subset_obs(lo_val, cm$idx_unc, cm$n_obs)
+          hi_u <- nuts_subset_obs(hi_val, cm$idx_unc, cm$n_obs)
+          lp_c[cm$idx_unc] <- nuts_eval_lpdf(nd$dist, y_val[cm$idx_unc], a_u,
+                                             lower = lo_u, upper = hi_u, extra = extra_v)
+        }
+        if (length(cm$idx_lo) > 0L) {
+          a_l <- lapply(args_val, nuts_subset_obs, obs_ok = cm$idx_lo, n_all = cm$n_obs)
+          lp_c[cm$idx_lo] <- nuts_eval_lcdf(nd$dist, cm$lo[cm$idx_lo], a_l)
+        }
+        if (length(cm$idx_hi) > 0L) {
+          a_h <- lapply(args_val, nuts_subset_obs, obs_ok = cm$idx_hi, n_all = cm$n_obs)
+          lp_c[cm$idx_hi] <- nuts_eval_lccdf(nd$dist, cm$hi[cm$idx_hi], a_h)
+        }
+        return(lp_c)
       }
       return(nuts_eval_lpdf(nd$dist, y_val, args_val, lower = lo_val, upper = hi_val, extra = extra_v))
     }
@@ -457,6 +777,37 @@ nuts_compile_graph <- function(g, laplace = FALSE, random = NULL) {
       }
     }
     lp
+  }
+
+  # Helper to assign discrete state `state_idx` for discrete latent `zi` and return per-unit log-prior
+  eval_disc_assign_and_lp <- function(zi, state_idx, env) {
+    z <- zi$name
+    nd_z <- nodes[[z]]
+    n_u <- zi$n_u
+    if (isTRUE(zi$is_2d)) {
+      a_s <- zi$state_mat[state_idx, ]
+      assign(z, matrix(rep(a_s, each = n_u), nrow = n_u, ncol = zi$K_cols), envir = env)
+      lp_acc <- RTMB::AD(rep(0, n_u))
+      for (k in seq_len(zi$K_cols)) {
+        args_k <- stats::setNames(lapply(names(nd_z$args), function(anm) {
+          bc <- zi$arg_bc[[anm]]
+          nuts_eval_col_arg(nd_z$args[[anm]], env, k, bc$col_vars, bc$mat_vars)
+        }), names(nd_z$args))
+        lp_k <- nuts_eval_lpdf(nd_z$dist, rep.int(a_s[k], n_u), args_k)
+        lp_acc <- lp_acc + nuts_bcast(lp_k, n_u)
+      }
+      return(lp_acc)
+    }
+    val_z <- rep.int(zi$states[state_idx], n_u)
+    assign(z, val_z, envir = env)
+    if (nd_z$dist %in% c("categorical", "cat")) {
+      anm <- zi$cat_arg_nm
+      args_z <- stats::setNames(list(nuts_eval_cat_arg(nd_z$args[[anm]], env, n_u, zi$cat_bc)), anm)
+    } else {
+      args_z <- lapply(nd_z$args, function(e) eval(e, envir = env))
+    }
+    lp_z <- nuts_eval_lpdf(nd_z$dist, val_z, args_z)
+    nuts_bcast(lp_z, n_u)
   }
 
   # Base evaluation environment (read-only parent; nll_fn creates a fresh child env per call)
@@ -495,34 +846,78 @@ nuts_compile_graph <- function(g, laplace = FALSE, random = NULL) {
 
     # 3. Exact discrete marginalization via sparse unit-aggregation matrices S_ov (O(C) tape)
     for (dp in disc_plans) {
-      n_states <- nrow(dp$state_grid)
-      lp_states <- vector("list", n_states)
-      for (s in seq_len(n_states)) {
-        lp_unit <- RTMB::AD(rep(0, dp$n_u))
-        for (z in dp$vars) {
-          val_z <- rep.int(dp$state_grid[[z]][s], dp$n_u)
-          assign(z, val_z, envir = env)
-          nd_z <- nodes[[z]]
-          args_z <- lapply(nd_z$args, function(e) eval(e, envir = env))
-          lp_z <- nuts_eval_lpdf(nd_z$dist, val_z, args_z)
-          lp_unit <- lp_unit + nuts_bcast(lp_z, dp$n_u)
+      if (identical(dp$kind, "flat")) {
+        n_states <- nrow(dp$state_grid)
+        lp_states <- vector("list", n_states)
+        for (s in seq_len(n_states)) {
+          lp_unit <- RTMB::AD(rep(0, dp$n_u))
+          for (z in dp$vars) {
+            lp_unit <- lp_unit + eval_disc_assign_and_lp(dp$z_info[[z]], dp$state_grid[[z]][s], env)
+          }
+          for (dv in dp$dep_determ) {
+            assign(dv, eval(nodes[[dv]]$rhs, envir = env), envir = env)
+          }
+          for (ov in dp$dep_stoch) {
+            lp_ov <- eval_stoch_node(ov, env, extra_map)
+            lp_unit <- lp_unit + as.vector(dp$S_list[[ov]] %*% lp_ov)
+          }
+          lp_states[[s]] <- lp_unit
         }
-        for (dv in dp$dep_determ) {
-          assign(dv, eval(nodes[[dv]]$rhs, envir = env), envir = env)
+        lp_marg <- lp_states[[1L]]
+        if (n_states >= 2L) {
+          for (s in 2L:n_states) {
+            lp_marg <- RTMB::logspace_add(lp_marg, lp_states[[s]])
+          }
         }
-        for (ov in dp$dep_stoch) {
-          lp_ov <- eval_stoch_node(ov, env, extra_map)
-          lp_unit <- lp_unit + as.vector(dp$S_list[[ov]] %*% lp_ov)
+        lp_total <- lp_total + sum(lp_marg)
+      } else if (identical(dp$kind, "nested2")) {
+        n_out_states <- nrow(dp$outer_state_grid)
+        n_in_states <- nrow(dp$inner_state_grid)
+        lp_out_states <- vector("list", n_out_states)
+        for (so in seq_len(n_out_states)) {
+          lp_out_u <- RTMB::AD(rep(0, dp$n_out))
+          for (z in dp$outer_vars) {
+            lp_out_u <- lp_out_u + eval_disc_assign_and_lp(dp$outer_z_info[[z]], dp$outer_state_grid[[z]][so], env)
+          }
+          for (dv in dp$outer_determ) {
+            assign(dv, eval(nodes[[dv]]$rhs, envir = env), envir = env)
+          }
+          for (ov in dp$outer_stoch) {
+            lp_ov <- eval_stoch_node(ov, env, extra_map)
+            lp_out_u <- lp_out_u + as.vector(dp$S_outer[[ov]] %*% lp_ov)
+          }
+          lp_in_states <- vector("list", n_in_states)
+          for (si in seq_len(n_in_states)) {
+            lp_in_u <- RTMB::AD(rep(0, dp$n_in))
+            for (z in dp$inner_vars) {
+              lp_in_u <- lp_in_u + eval_disc_assign_and_lp(dp$inner_z_info[[z]], dp$inner_state_grid[[z]][si], env)
+            }
+            for (dv in dp$inner_determ) {
+              assign(dv, eval(nodes[[dv]]$rhs, envir = env), envir = env)
+            }
+            for (ov in dp$inner_stoch) {
+              lp_ov <- eval_stoch_node(ov, env, extra_map)
+              lp_in_u <- lp_in_u + as.vector(dp$S_inner[[ov]] %*% lp_ov)
+            }
+            lp_in_states[[si]] <- lp_in_u
+          }
+          lp_in_marg <- lp_in_states[[1L]]
+          if (n_in_states >= 2L) {
+            for (si in 2L:n_in_states) {
+              lp_in_marg <- RTMB::logspace_add(lp_in_marg, lp_in_states[[si]])
+            }
+          }
+          lp_out_u <- lp_out_u + as.vector(dp$S_in_to_out %*% lp_in_marg)
+          lp_out_states[[so]] <- lp_out_u
         }
-        lp_states[[s]] <- lp_unit
+        lp_marg <- lp_out_states[[1L]]
+        if (n_out_states >= 2L) {
+          for (so in 2L:n_out_states) {
+            lp_marg <- RTMB::logspace_add(lp_marg, lp_out_states[[so]])
+          }
+        }
+        lp_total <- lp_total + sum(lp_marg)
       }
-      lp_marg <- lp_states[[1L]]
-      if (n_states >= 2L) {
-        for (s in 2L:n_states) {
-          lp_marg <- RTMB::logspace_add(lp_marg, lp_states[[s]])
-        }
-      }
-      lp_total <- lp_total + sum(lp_marg)
     }
 
     -lp_total

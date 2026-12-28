@@ -91,6 +91,88 @@ nuts_trunc_logZ <- function(dist, args, lower, upper) {
   0
 }
 
+# AD-safe log CDF log F(x) for censored continuous univariate observations
+nuts_eval_lcdf <- function(dist, x, args) {
+  is_ad <- inherits(x, "advector") || any(vapply(args, inherits, logical(1), "advector"))
+  switch(dist,
+    weibull = {
+      z <- args$shape * (log(x) - log(args$scale))
+      nuts_logspace_sub(0 * z, -exp(z))
+    },
+    normal = {
+      nuts_pnorm((x - args$mu) / args$sigma, log.p = TRUE)
+    },
+    lognormal = {
+      nuts_pnorm((log(x) - args$mu) / args$sigma, log.p = TRUE)
+    },
+    exponential = {
+      z <- -args$lam * x
+      nuts_logspace_sub(0 * z, z)
+    },
+    logistic = {
+      z <- (x - args$mu) / args$s
+      -nuts_logspace_add(0 * z, -z)
+    },
+    gamma = {
+      p <- if (is_ad) RTMB::pgamma(x, shape = args$alpha, scale = 1 / args$beta)
+           else stats::pgamma(x, shape = args$alpha, scale = 1 / args$beta)
+      log(p)
+    },
+    beta = {
+      p <- if (is_ad) RTMB::pbeta(x, args$alpha, args$beta)
+           else stats::pbeta(x, args$alpha, args$beta)
+      log(p)
+    },
+    beta_proportion = {
+      a1 <- args$mu * args$phi
+      a2 <- (1 - args$mu) * args$phi
+      p <- if (is_ad) RTMB::pbeta(x, a1, a2) else stats::pbeta(x, a1, a2)
+      log(p)
+    },
+    stop(sprintf("jaba.nuts: censor() is not supported for distribution `%s()`", dist), call. = FALSE)
+  )
+}
+
+# AD-safe log survival function log(1 - F(x)) for right-censored continuous univariate observations
+nuts_eval_lccdf <- function(dist, x, args) {
+  is_ad <- inherits(x, "advector") || any(vapply(args, inherits, logical(1), "advector"))
+  switch(dist,
+    weibull = {
+      -exp(args$shape * (log(x) - log(args$scale)))
+    },
+    normal = {
+      nuts_pnorm(-(x - args$mu) / args$sigma, log.p = TRUE)
+    },
+    lognormal = {
+      nuts_pnorm(-(log(x) - args$mu) / args$sigma, log.p = TRUE)
+    },
+    exponential = {
+      -args$lam * x
+    },
+    logistic = {
+      z <- (x - args$mu) / args$s
+      -nuts_logspace_add(0 * z, z)
+    },
+    gamma = {
+      p <- if (is_ad) RTMB::pgamma(x, shape = args$alpha, scale = 1 / args$beta)
+           else stats::pgamma(x, shape = args$alpha, scale = 1 / args$beta)
+      log(1 - p)
+    },
+    beta = {
+      p <- if (is_ad) RTMB::pbeta(x, args$alpha, args$beta)
+           else stats::pbeta(x, args$alpha, args$beta)
+      log(1 - p)
+    },
+    beta_proportion = {
+      a1 <- args$mu * args$phi
+      a2 <- (1 - args$mu) * args$phi
+      p <- if (is_ad) RTMB::pbeta(x, a1, a2) else stats::pbeta(x, a1, a2)
+      log(1 - p)
+    },
+    stop(sprintf("jaba.nuts: censor() is not supported for distribution `%s()`", dist), call. = FALSE)
+  )
+}
+
 # Elementwise log-density vector (or scalar for matrix/multivariate distributions)
 # Returns a vector of log-densities (one per element/row) so callers can either sum()
 # or multiply by a sparse unit-aggregation matrix S_ov.
@@ -380,16 +462,49 @@ nuts_eval_lpdf <- function(dist, x, args, lower = NULL, upper = NULL, extra = NU
         }
         if (inherits(L_S, "advector") && !inherits(xc, "advector")) xc <- RTMB::AD(xc)
         Z <- solve(L_S, xc)
-        quad <- if (length(dim(Z)) == 2L) RTMB::colSums(Z * Z) else sum(Z * Z)
+        quad <- if (length(dim(Z)) == 2L) {
+          if (inherits(Z, "advector")) RTMB::colSums(Z * Z) else base::colSums(Z * Z)
+        } else {
+          sum(Z * Z)
+        }
         -0.5 * (K * log(2 * pi) + log_det_S + quad)
+      } else if (!is.null(args$prec)) {
+        # Direct precision-matrix evaluation without inverting P = solve(prec):
+        # log|P| = +prec_log_det (log-space exact), quad = ||L_P^T (x - mu)||^2 or (x - mu)^T P (x - mu).
+        if (length(dim(x)) == 2L) {
+          xc_t <- if (length(dim(mu)) == 2L) t(x - mu) else t(x) - nuts_bcast(mu, K)
+        } else {
+          xc_t <- x - nuts_bcast(mu, K)
+        }
+        if (!is.null(extra$prec_L)) {
+          L_P <- extra$prec_L
+          if (inherits(L_P, "advector") && !inherits(xc_t, "advector")) xc_t <- RTMB::AD(xc_t)
+          Z <- t(L_P) %*% xc_t
+          quad <- if (length(dim(x)) == 2L) {
+            if (inherits(Z, "advector")) RTMB::colSums(Z * Z) else base::colSums(Z * Z)
+          } else {
+            sum(Z * Z)
+          }
+          log_det_P <- extra$prec_log_det
+        } else {
+          P <- args$prec
+          if (inherits(P, "advector") && !inherits(xc_t, "advector")) xc_t <- RTMB::AD(xc_t)
+          Px <- P %*% xc_t
+          quad <- if (length(dim(x)) == 2L) {
+            prod_x <- xc_t * Px
+            if (inherits(prod_x, "advector")) RTMB::colSums(prod_x) else base::colSums(prod_x)
+          } else {
+            sum(xc_t * Px)
+          }
+          log_det_P <- nuts_ad_logdet(P)
+        }
+        -0.5 * (K * log(2 * pi) - log_det_P + quad)
       } else {
         if (!is.null(args$sd) && !is.null(args$corr)) {
           sd_v <- args$sd
           Sigma <- tcrossprod(sd_v) * args$corr
         } else if (!is.null(args$cov)) {
           Sigma <- args$cov
-        } else if (!is.null(args$prec)) {
-          Sigma <- solve(args$prec)
         } else {
           stop("jaba.nuts: multi_normal() requires cov =, prec =, or both sd = and corr =", call. = FALSE)
         }
@@ -429,7 +544,12 @@ nuts_eval_lpdf <- function(dist, x, args, lower = NULL, upper = NULL, extra = NU
       if (inherits(x, "advector") && !inherits(Sigma, "advector")) Sigma <- RTMB::AD(Sigma)
       log_det_M <- if (!is.null(extra$log_det)) extra$log_det else nuts_ad_logdet(x)
       log_det_S <- nuts_ad_logdet(Sigma)
-      tr_term <- sum(nuts_ad_diag(solve(Sigma, x)))
+      tr_term <- if (!is.null(extra$L)) {
+        L <- extra$L
+        sum(L * solve(Sigma, L))
+      } else {
+        sum(nuts_ad_diag(solve(Sigma, x)))
+      }
       lmgamma <- K * (K - 1) / 4 * log(pi) + sum(lgamma(nu / 2 + (1 - seq_len(K)) / 2))
       ((nu - K - 1) / 2) * log_det_M - 0.5 * tr_term - (nu * K / 2) * log(2) - (nu / 2) * log_det_S - lmgamma
     },
