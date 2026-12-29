@@ -447,7 +447,7 @@ nuts_eval_lpdf <- function(dist, x, args, lower = NULL, upper = NULL, extra = NU
       L_S <- NULL
       log_det_S <- NULL
       if (!is.null(args$sd) && !is.null(args$corr) && !is.null(extra$corr_L)) {
-        sd_v <- args$sd
+        sd_v <- nuts_bcast(args$sd, K)
         L_S <- sd_v * extra$corr_L
         log_det_S <- 2 * sum(log(sd_v)) + extra$corr_log_det
       } else if (!is.null(args$cov) && !is.null(extra$cov_L)) {
@@ -501,7 +501,7 @@ nuts_eval_lpdf <- function(dist, x, args, lower = NULL, upper = NULL, extra = NU
         -0.5 * (K * log(2 * pi) - log_det_P + quad)
       } else {
         if (!is.null(args$sd) && !is.null(args$corr)) {
-          sd_v <- args$sd
+          sd_v <- nuts_bcast(args$sd, K)
           Sigma <- tcrossprod(sd_v) * args$corr
         } else if (!is.null(args$cov)) {
           Sigma <- args$cov
@@ -559,25 +559,55 @@ nuts_eval_lpdf <- function(dist, x, args, lower = NULL, upper = NULL, extra = NU
     ar1 = {
       rho <- args$rho
       sg <- args$sigma
-      T_len <- length(x)
-      lp1 <- RTMB::dnorm(x[1L], 0, sg / sqrt(1 - rho * rho), log = TRUE)
-      if (T_len > 1L) {
-        lp_rest <- RTMB::dnorm(x[2L:T_len], rho * x[1L:(T_len - 1L)], sg, log = TRUE)
-        c(lp1, lp_rest)
+      dx <- dim(x)
+      if (!is.null(dx) && length(dx) > 2L) {
+        stop("jaba.nuts: ar1() supports 1D or 2D (N x T) arrays only", call. = FALSE)
+      }
+      if (!is.null(dx) && length(dx) == 2L) {
+        T_len <- dx[2L]
+        lp <- RTMB::dnorm(x[, 1L], 0, sg / sqrt(1 - rho * rho), log = TRUE)
+        if (T_len > 1L) {
+          for (tt in 2L:T_len) {
+            lp <- c(lp, RTMB::dnorm(x[, tt], rho * x[, tt - 1L], sg, log = TRUE))
+          }
+        }
+        lp
       } else {
-        lp1
+        T_len <- length(x)
+        lp1 <- RTMB::dnorm(x[1L], 0, sg / sqrt(1 - rho * rho), log = TRUE)
+        if (T_len > 1L) {
+          lp_rest <- RTMB::dnorm(x[2L:T_len], rho * x[1L:(T_len - 1L)], sg, log = TRUE)
+          c(lp1, lp_rest)
+        } else {
+          lp1
+        }
       }
     },
     random_walk = {
       sg <- args$sigma
       sg0 <- args$init_sigma
-      T_len <- length(x)
-      lp1 <- RTMB::dnorm(x[1L], 0, sg0, log = TRUE)
-      if (T_len > 1L) {
-        lp_rest <- RTMB::dnorm(x[2L:T_len], x[1L:(T_len - 1L)], sg, log = TRUE)
-        c(lp1, lp_rest)
+      dx <- dim(x)
+      if (!is.null(dx) && length(dx) > 2L) {
+        stop("jaba.nuts: random_walk() supports 1D or 2D (N x T) arrays only", call. = FALSE)
+      }
+      if (!is.null(dx) && length(dx) == 2L) {
+        T_len <- dx[2L]
+        lp <- RTMB::dnorm(x[, 1L], 0, sg0, log = TRUE)
+        if (T_len > 1L) {
+          for (tt in 2L:T_len) {
+            lp <- c(lp, RTMB::dnorm(x[, tt], x[, tt - 1L], sg, log = TRUE))
+          }
+        }
+        lp
       } else {
-        lp1
+        T_len <- length(x)
+        lp1 <- RTMB::dnorm(x[1L], 0, sg0, log = TRUE)
+        if (T_len > 1L) {
+          lp_rest <- RTMB::dnorm(x[2L:T_len], x[1L:(T_len - 1L)], sg, log = TRUE)
+          c(lp1, lp_rest)
+        } else {
+          lp1
+        }
       }
     },
     stop(sprintf("jaba.nuts: unsupported distribution `%s()`", dist), call. = FALSE)

@@ -146,6 +146,39 @@ nuts_u_mat_to_nat_mat <- function(u_mat, vars, transforms) {
   nat_mat
 }
 
+# Inverse map: natural-scale draws (M x p_nat, e.g. post-alignment) -> unconstrained matrix (M x p_u)
+nuts_nat_mat_to_u_mat <- function(nat_mat, vars, transforms) {
+  n_draws <- nrow(nat_mat)
+  p_u <- sum(vapply(vars, function(v) transforms[[v]]$u_len, integer(1)))
+  u_mat <- matrix(NA_real_, nrow = n_draws, ncol = p_u)
+  off_u <- 0L
+  off_n <- 0L
+  for (v in vars) {
+    tr <- transforms[[v]]
+    u_len <- tr$u_len
+    n_len <- length(tr$nat_names)
+    u_cols <- off_u + seq_len(u_len)
+    n_cols <- off_n + seq_len(n_len)
+    if (u_len > 0L) {
+      if (!isTRUE(tr$has_fix) && tr$kind == "identity") {
+        u_mat[, u_cols] <- nat_mat[, n_cols, drop = FALSE]
+      } else if (!isTRUE(tr$has_fix) && tr$kind == "log") {
+        u_mat[, u_cols] <- log(pmax(nat_mat[, n_cols, drop = FALSE], 1e-12))
+      } else if (!isTRUE(tr$has_fix) && tr$kind == "logit") {
+        p_cl <- pmin(pmax(nat_mat[, n_cols, drop = FALSE], 1e-12), 1 - 1e-12)
+        u_mat[, u_cols] <- stats::qlogis(p_cl)
+      } else {
+        for (m in seq_len(n_draws)) {
+          u_mat[m, u_cols] <- tr$forward(nat_mat[m, n_cols])
+        }
+      }
+    }
+    off_u <- off_u + u_len
+    off_n <- off_n + n_len
+  }
+  u_mat
+}
+
 # Compute split-Rhat and bulk/tail ESS on a 3D array [iter, chain, par]
 nuts_convergence_stats <- function(nat_arr) {
   n_par <- dim(nat_arr)[3L]
@@ -452,8 +485,14 @@ fit_graph.jaba_method_nuts_tmb <- function(method, g) {
   })
 
   # Laplace conditional recovery for marginalized random effects
+  # Must use ALIGNED outer draws when align = TRUE so random effects match aligned outer parameters!
   laplace_rec <- if (isTRUE(a$laplace)) {
-    nuts_recover_laplace_random(comp, u_mat, max_worlds = 400L)
+    u_for_laplace <- if (isTRUE(a$align) && n_nat > 0L) {
+      nuts_nat_mat_to_u_mat(nat_draws, comp$outer_vars, comp$transforms)
+    } else {
+      u_mat
+    }
+    nuts_recover_laplace_random(comp, u_for_laplace, max_worlds = 400L)
   } else {
     NULL
   }

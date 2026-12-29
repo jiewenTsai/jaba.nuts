@@ -315,6 +315,14 @@ nuts_compile_graph <- function(g, laplace = FALSE, random = NULL) {
     nd <- nodes[[v]]
     peeled <- if (identical(nd$op, "~")) nuts_peel_node_rhs(nd$rhs, nd$dist) else NULL
     node_peeled[[v]] <- peeled
+    if (!is.null(peeled)) {
+      if (!is.null(peeled$tie)) {
+        stop(sprintf("jaba.nuts: tie() modifier on `%s` is not supported", v), call. = FALSE)
+      }
+      if (isTRUE(peeled$cut)) {
+        stop(sprintf("jaba.nuts: cut() modifier on `%s` is not supported", v), call. = FALSE)
+      }
+    }
 
     if (v %in% obs_vars) {
       val <- data_norm[[v]]
@@ -366,15 +374,17 @@ nuts_compile_graph <- function(g, laplace = FALSE, random = NULL) {
     node_dims[[v]] <- dims
 
     # Bounds (uniform parameters vs truncation lower/upper)
-    lo_static <- if (identical(dist, "uniform")) {
-      nuts_eval_static(nd$args$lower, static_env, all_unknowns)
-    } else {
-      nuts_eval_static(peeled$lower_expr, static_env, all_unknowns)
+    lo_expr <- if (identical(dist, "uniform")) nd$args$lower else peeled$lower_expr
+    hi_expr <- if (identical(dist, "uniform")) nd$args$upper else peeled$upper_expr
+    lo_static <- nuts_eval_static(lo_expr, static_env, all_unknowns)
+    hi_static <- nuts_eval_static(hi_expr, static_env, all_unknowns)
+    if (!is.null(lo_expr) && is.null(lo_static)) {
+      stop(sprintf("jaba.nuts: dynamic or non-static lower bound `%s` on `%s` is not supported",
+                   deparse1(lo_expr), v), call. = FALSE)
     }
-    hi_static <- if (identical(dist, "uniform")) {
-      nuts_eval_static(nd$args$upper, static_env, all_unknowns)
-    } else {
-      nuts_eval_static(peeled$upper_expr, static_env, all_unknowns)
+    if (!is.null(hi_expr) && is.null(hi_static)) {
+      stop(sprintf("jaba.nuts: dynamic or non-static upper bound `%s` on `%s` is not supported",
+                   deparse1(hi_expr), v), call. = FALSE)
     }
 
     # Ordered modifier

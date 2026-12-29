@@ -48,6 +48,9 @@ nuts_build_transform <- function(name, dims, dist, lower = NULL, upper = NULL,
         forward = function(x) numeric(0)
       ))
     }
+    if (has_fix && any(!free_mask)) {
+      stop(sprintf("jaba.nuts: partial fix() on `%s` (%s) is not supported", name, dist), call. = FALSE)
+    }
 
     backward <- function(u) {
       `[<-` <- RTMB::ADoverload("[<-")
@@ -126,6 +129,9 @@ nuts_build_transform <- function(name, dims, dist, lower = NULL, upper = NULL,
         forward = function(x) numeric(0)
       ))
     }
+    if (has_fix && any(!free_mask)) {
+      stop(sprintf("jaba.nuts: partial fix() on `%s` (%s) is not supported", name, dist), call. = FALSE)
+    }
 
     backward <- function(u) {
       `[<-` <- RTMB::ADoverload("[<-")
@@ -176,6 +182,9 @@ nuts_build_transform <- function(name, dims, dist, lower = NULL, upper = NULL,
         backward = function(u) list(x = x_fix, log_jac = 0, extra = list()),
         forward = function(x) numeric(0)
       ))
+    }
+    if (has_fix && any(!free_mask)) {
+      stop(sprintf("jaba.nuts: partial fix() on `%s` (%s) is not supported", name, dist), call. = FALSE)
     }
     n_u <- as.integer(length(blocks) * (K - 1L))
 
@@ -232,6 +241,23 @@ nuts_build_transform <- function(name, dims, dist, lower = NULL, upper = NULL,
 
   # ---- 4. Ordered vector/matrix (e.g. ordered_logistic / ordered_probit cutpoints) ----
   if (!is.null(ordered_axis)) {
+    if (has_fix && !any(free_mask)) {
+      x_fix <- fix_vec
+      if (length(dims) > 1L) dim(x_fix) <- dims
+      return(list(
+        name = name, kind = "fixed", dims = dims, nat_names = nat_names, u_len = 0L,
+        backward = function(u) list(x = x_fix, log_jac = 0, extra = list()),
+        forward = function(x) numeric(0)
+      ))
+    }
+    if (has_fix && any(!free_mask)) {
+      stop(sprintf("jaba.nuts: partial fix() combined with ordered() on `%s` is not supported", name),
+           call. = FALSE)
+    }
+    if (any(is.finite(hi_vec))) {
+      stop(sprintf("jaba.nuts: ordered() with a finite upper bound on `%s` (%s) is not supported", name, dist),
+           call. = FALSE)
+    }
     ax <- if (identical(ordered_axis, "default")) NULL else as.integer(ordered_axis)
     blocks <- jaba.ir::ordered_blocks(dims, axis = ax)
     lo_scalar <- lo_vec[1L]
