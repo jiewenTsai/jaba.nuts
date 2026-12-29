@@ -3,6 +3,7 @@
 `%||%` <- function(a, b) if (is.null(a)) b else a
 
 # Discrete DSL distribution names (avoid calling jaba.graph::ir_discrete_dists as a function)
+nuts_array_dists <- c("multi_normal", "dirichlet", "lkj_corr", "wishart", "inv_wishart", "ar1", "random_walk")
 nuts_discrete_dists <- c(
   "categorical", "cat", "bernoulli", "bern", "markov",
   "binomial", "poisson", "negative_binomial", "neg_binomial",
@@ -96,6 +97,110 @@ nuts_topo_order <- function(nodes) {
 
   for (v in nms) visit(v)
   order_out
+}
+
+# Row reductions (graph rewrite). A statement is computed row by row, so a reduction that reads a value of the row
+# (an index with one value per row) is one value per row: sum(X[row, ] * b) -> Reduce(`+`, list(X[row, 1] * b[1], ...)).
+# Any other reduction is the total of a whole vector and stays. `env` holds every node and data column in its shape.
+nuts_reducers <- c("sum", "inprod", "mean", "prod", "max", "min")
+
+nuts_call_name <- function(e) if (is.call(e) && is.name(e[[1L]])) as.character(e[[1L]]) else ""
+nuts_is_empty <- function(e) identical(e, quote(expr = ))
+
+nuts_reads_row <- function(e, env) {
+  fn <- nuts_call_name(e)
+  if (fn == "%*%") return(TRUE)
+  if (fn == "[") {
+    return(any(vapply(as.list(e)[-(1:2)], function(ix) {
+      ends <- if (nuts_call_name(ix) == ":") as.list(ix)[-1L] else if (nuts_is_empty(ix)) list() else list(ix)
+      any(lengths(lapply(ends, eval, envir = env)) > 1L)
+    }, logical(1))))
+  }
+  is.call(e) && any(vapply(as.list(e)[-1L], nuts_reads_row, logical(1), env = env))
+}
+
+nuts_rewrite_rows <- function(e, env, in_red = FALSE) {
+  fn <- nuts_call_name(e)
+  # Two arguments outside a reduction: the larger / smaller of the two values of the row
+  pair <- fn %in% c("max", "min") && length(e) > 2L && !in_red
+  red <- fn %in% nuts_reducers && !pair
+  by_row <- red && nuts_reads_row(e, env)
+  if (is.call(e)) {
+    for (j in seq_along(e)[-1L]) {
+      if (is.call(e[[j]])) e[[j]] <- nuts_rewrite_rows(e[[j]], env, fn != "[" && (in_red || red))
+    }
+  }
+  if (pair) e[[1L]] <- as.name(paste0("p", fn))
+  if (!by_row) return(e)
+  args <- if (fn == "inprod") list(call("*", e[[2L]], e[[3L]])) else as.list(e)[-1L]
+  terms <- unlist(lapply(unname(args), nuts_row_terms, env = env))
+  op <- as.name(switch(fn, prod = "*", max = "pmax", min = "pmin", "+"))
+  out <- call("Reduce", op, as.call(c(as.name("list"), terms)))
+  if (fn == "mean") call("/", out, length(terms)) else out
+}
+
+# One value per row or column of an array parameter (graph rewrite): `s` in normal(0, s, dim = c(P, K)) is indexed by the
+# axis it belongs to, found by the name of the axis or else by its length. `axes` holds the axis names of the variables.
+nuts_align_axes <- function(e, env, v, dims, axes) {
+  if (is.name(e)) {
+    nm <- as.character(e)
+    x <- get0(nm, envir = env)
+    if (!is.atomic(x) || length(x) < 2L || length(dim(x)) > 1L) return(e)
+    ax <- if (is.null(axes[[nm]]) || is.null(axes[[v]])) which(dims == length(x)) else match(axes[[nm]], axes[[v]])
+    if (length(ax) > 1L) {
+      stop(sprintf("jaba.nuts: `%s` has length %d, which fits several axes of `%s` (%s); index it or name the axes", nm, length(x),
+                   v, paste(dims, collapse = " x ")), call. = FALSE)
+    }
+    return(if (length(ax) == 0L || is.na(ax)) e else call("[", e, as.vector(slice.index(array(0L, dims), ax))))
+  }
+  if (!is.call(e) || nuts_call_name(e) %in% c("[", "%*%", "Reduce", nuts_reducers)) return(e)
+  for (j in seq_along(e)[-1L]) if (!nuts_is_empty(e[[j]])) e[[j]] <- nuts_align_axes(e[[j]], env, v, dims, axes)
+  e
+}
+
+# The elements 1..K of one argument of a row reduction, each an expression with one value per row
+nuts_row_terms <- function(e, env) {
+  K <- 1L
+  at <- function(n) {
+    if (n > 1L) K <<- n
+    if (n > 1L) quote(.k) else 1L
+  }
+  walk <- function(e) {
+    if (!nuts_reads_row(e, env)) {
+      n <- length(eval(e, envir = env))
+      return(if (n == 1L) e else call("[", e, at(n)))
+    }
+    fn <- nuts_call_name(e)
+    if (fn %in% c("Reduce", "%*%")) return(e)
+    if (fn == "[") {
+      ix <- as.list(e)[-(1:2)]
+      open <- which(vapply(ix, function(i) nuts_is_empty(i) || nuts_call_name(i) == ":", logical(1)))
+      if (length(open) > 1L) {
+        stop(sprintf("jaba.nuts: a reduction over two axes in every row is not supported: %s", deparse1(e)), call. = FALSE)
+      }
+      for (a in open) {
+        if (nuts_is_empty(ix[[a]])) {
+          e[[a + 2L]] <- at(dim(eval(e[[2L]], envir = env))[a])
+        } else {
+          if (any(lengths(lapply(as.list(ix[[a]])[-1L], eval, envir = env)) > 1L)) {
+            stop(sprintf("jaba.nuts: the range must be the same in every row: %s", deparse1(e)), call. = FALSE)
+          }
+          e[[a + 2L]] <- call("[", ix[[a]], at(length(eval(ix[[a]], envir = env))))
+        }
+      }
+      return(e)
+    }
+    f <- get0(fn, envir = env, mode = "function")
+    if (is.function(f) && !is.primitive(f) &&
+        !environmentName(topenv(environment(f))) %in% c("base", "stats", "RTMB", "jaba.nuts")) {
+      stop(sprintf("jaba.nuts: your function `%s()` inside a reduction over a row is not supported; give its result a name first: %s",
+                   fn, deparse1(e)), call. = FALSE)
+    }
+    for (j in seq_along(e)[-1L]) e[[j]] <- walk(e[[j]])
+    e
+  }
+  e <- walk(e)
+  lapply(seq_len(K), function(k) do.call(substitute, list(e, list(.k = k))))
 }
 
 # Normalize factor/character index columns in g$data to 1-based integer indices
@@ -214,6 +319,12 @@ nuts_logspace_sub <- function(a, b) {
   a + log1p(-exp(pmin(b - a, 0)))
 }
 
+# Elementwise maximum (sign = 1) or minimum (sign = -1); RTMB cannot compare advectors
+nuts_ad_pick <- function(base_fun, sign, vals, na.rm) {
+  if (!any(vapply(vals, inherits, logical(1), "advector"))) return(do.call(base_fun, c(vals, na.rm = na.rm)))
+  Reduce(function(a, b) (a + b + sign * abs(a - b)) * 0.5, vals)
+}
+
 # Construct the AD-safe expression evaluation environment for a compiled graph
 nuts_make_eval_env <- function(data, model_env = NULL) {
   parent_e <- if (is.environment(model_env)) model_env else baseenv()
@@ -244,17 +355,8 @@ nuts_make_eval_env <- function(data, model_env = NULL) {
   assign("matrix", RTMB::matrix, envir = env)
   assign("diag", nuts_ad_diag, envir = env)
   assign("inprod", function(a, b) sum(a * b), envir = env)
-  assign("prod", function(x, ..., na.rm = FALSE) {
-    if (length(list(...)) == 0L && length(dim(x)) == 2L) {
-      nc <- ncol(x)
-      out <- x[, 1L]
-      if (nc >= 2L) {
-        for (k in 2L:nc) out <- out * x[, k]
-      }
-      return(out)
-    }
-    base::prod(x, ..., na.rm = na.rm)
-  }, envir = env)
+  assign("pmax", function(..., na.rm = FALSE) nuts_ad_pick(base::pmax, 1, list(...), na.rm), envir = env)
+  assign("pmin", function(..., na.rm = FALSE) nuts_ad_pick(base::pmin, -1, list(...), na.rm), envir = env)
   assign("pow", function(a, b) a^b, envir = env)
   assign("inverse", function(x) solve(x), envir = env)
   assign("logdet", nuts_ad_logdet, envir = env)

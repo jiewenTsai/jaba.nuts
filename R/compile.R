@@ -87,8 +87,17 @@ nuts_bare_vars <- function(expr) {
   unique(out)
 }
 
+# Replace the totals sum(v), mean(v), ... by their values, so that they stay totals when v is read one column at a time
+nuts_fold_totals <- function(e, env) {
+  fn <- nuts_call_name(e)
+  if (fn %in% nuts_reducers) return(eval(e, envir = env))
+  if (is.call(e) && fn != "[") for (j in seq_along(e)[-1L]) e[[j]] <- nuts_fold_totals(e[[j]], env)
+  e
+}
+
 # Analyze whether an expression needs column-wise broadcasting against a (n_u, K) layout
 nuts_analyze_col_broadcast <- function(expr, probe_env, n_u, K_known = NULL) {
+  expr <- nuts_fold_totals(expr, probe_env)
   bvars <- nuts_bare_vars(expr)
   col_vars <- character(0)
   mat_vars <- character(0)
@@ -156,6 +165,7 @@ nuts_analyze_col_broadcast <- function(expr, probe_env, n_u, K_known = NULL) {
 # Evaluate a column-broadcast expression for a single column k in 1..K (AD-safe)
 nuts_eval_col_arg <- function(expr, env, k, col_vars, mat_vars) {
   if (length(col_vars) > 0L || length(mat_vars) > 0L) {
+    expr <- nuts_fold_totals(expr, env)
     e_k <- new.env(parent = env)
     for (cv in col_vars) assign(cv, get(cv, envir = env, inherits = TRUE)[k], envir = e_k)
     for (mv in mat_vars) assign(mv, get(mv, envir = env, inherits = TRUE)[, k], envir = e_k)
@@ -311,9 +321,27 @@ nuts_compile_graph <- function(g, laplace = FALSE, random = NULL) {
   par_init <- list()
   fixed_info <- list()
 
+  # Every node as numbers in its shape: the graph rewrites and the discrete plans read sizes from here
+  probe_env <- new.env(parent = static_env)
+  rewrite <- function(e) nuts_rewrite_rows(e, probe_env)
+  bounds <- c("lower_expr", "upper_expr")
+  axes <- list()
+
   for (v in topo) {
     nd <- nodes[[v]]
     peeled <- if (identical(nd$op, "~")) nuts_peel_node_rhs(nd$rhs, nd$dist) else NULL
+    if (is.null(peeled)) {
+      nd$rhs <- rewrite(nd$rhs)
+    } else {
+      nd$args <- lapply(nd$args, rewrite)
+      peeled[bounds] <- lapply(peeled[bounds], rewrite)
+      if (!is.null(peeled$censor)) peeled$censor <- lapply(peeled$censor, rewrite)
+    }
+    if (!identical(nd, nodes[[v]])) {
+      # jaba.graph's own check of what a row may contain (sizes, whole-vector functions, sum(a[row]))
+      jaba.graph::dsl_translate(jaba.graph::graph_marked_model(g), g$data, coords = g$coords, strict = FALSE)
+      nodes[[v]] <- nd
+    }
     node_peeled[[v]] <- peeled
     if (!is.null(peeled)) {
       if (!is.null(peeled$tie)) {
@@ -331,12 +359,15 @@ nuts_compile_graph <- function(g, laplace = FALSE, random = NULL) {
     }
     if (v %in% determ_vars) {
       node_dims[[v]] <- as.integer(decl$dims[[v]] %||% 1L)
+      val_d <- tryCatch(eval(nd$rhs, envir = probe_env), error = function(e) NULL)
+      if (!is.null(val_d)) assign(v, val_d, envir = probe_env)
       next
     }
     if (v %in% disc_latents) {
       dm <- decl$dims[[v]]
       if (is.null(dm) || anyNA(dm)) dm <- nuts_eval_dim_expr(nd$dim_expr, g, static_env) %||% 1L
       node_dims[[v]] <- as.integer(dm)
+      assign(v, if (length(dm) >= 2L) array(1L, dim = dm) else rep.int(1L, dm[1L]), envir = probe_env)
       next
     }
 
@@ -372,6 +403,14 @@ nuts_compile_graph <- function(g, laplace = FALSE, random = NULL) {
       dims <- as.integer(dm %||% 1L)
     }
     node_dims[[v]] <- dims
+    axes[[v]] <- if (!is.null(nd$dim_expr)) names(eval(nd$dim_expr, envir = static_env))
+    if (length(dims) > 1L && !dist %in% nuts_array_dists) {
+      align <- function(e) nuts_align_axes(e, probe_env, v, dims, axes)
+      nd$args <- lapply(nd$args, align)
+      peeled[bounds] <- lapply(peeled[bounds], align)
+      nodes[[v]] <- nd
+      node_peeled[[v]] <- peeled
+    }
 
     # Bounds (uniform parameters vs truncation lower/upper)
     lo_expr <- if (identical(dist, "uniform")) nd$args$lower else peeled$lower_expr
@@ -412,8 +451,13 @@ nuts_compile_graph <- function(g, laplace = FALSE, random = NULL) {
       ordered_axis = ord_axis, fix_vals = fix_vals
     )
     transforms[[v]] <- tr
+    assign(v, tr$backward(numeric(tr$u_len))$x, envir = probe_env)
     if (tr$u_len > 0L) {
       par_init[[v]] <- numeric(tr$u_len)
+    } else if (fixed_info[[v]]$has_fix && !fix_as_data) {
+      # Graph rewrite: a fully fixed node is a constant; its prior term and the edges into it leave the graph
+      nodes[[v]][c("dist", "args", "reads")] <- list("flat", list(), list())
+      node_peeled[[v]][c("lower_expr", "upper_expr")] <- NULL
     }
   }
 
@@ -476,23 +520,6 @@ nuts_compile_graph <- function(g, laplace = FALSE, random = NULL) {
   disc_covered <- character(0)
 
   if (length(disc_latents) > 0L) {
-    # Build a numeric probe environment with exact parameter & upstream discrete shapes
-    # so category counts and column-broadcast patterns can be inferred for arbitrary expressions.
-    probe_env <- new.env(parent = static_env)
-    for (v in topo) {
-      if (v %in% cont_unknowns) {
-        tr <- transforms[[v]]
-        assign(v, tr$backward(numeric(tr$u_len))$x, envir = probe_env)
-      } else if (v %in% disc_latents) {
-        dm <- node_dims[[v]]
-        init_d <- if (length(dm) >= 2L) array(1L, dim = dm) else rep.int(1L, dm[1L])
-        assign(v, init_d, envir = probe_env)
-      } else if (v %in% determ_vars) {
-        val_d <- tryCatch(eval(nodes[[v]]$rhs, envir = probe_env), error = function(e) NULL)
-        if (!is.null(val_d)) assign(v, val_d, envir = probe_env)
-      }
-    }
-
     # Helper to build metadata for a single discrete latent node z
     build_z_info <- function(z) {
       nd_z <- nodes[[z]]
