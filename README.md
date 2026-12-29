@@ -12,8 +12,9 @@ Version: 0.1.0. Status: under active development (not yet on CRAN).
   - Clean 3-export API: `nuts()`, `draws()`, and `nuts_diagnostics()`.
   - `laplace = FALSE` (default): joint HMC/NUTS over all continuous unknowns.
   - `laplace = TRUE`: RTMB sparse Laplace marginalization over continuous random effects (specified via `integrate_out()` or `random = ...`), sampling hyperparameters and fixed effects with `tmbstan` and recovering conditional modes, SDs, and `fit_worlds` for `predict()` and `simulate()`.
-- **Exact Discrete Marginalization**
-  - Discrete latent variables in `integrate_out()` (e.g., latent class models) are summed out exactly using precomputed sparse unit-aggregation matrices (`O(C)` tape size).
+- **Exact Discrete Marginalization & Automatic Symmetry Alignment**
+  - Discrete latent variables in `|> latent()` / `integrate_out()` (e.g., latent class, DINA/LCDM $2^K$ binary attributes, multilevel LCA, and spike-and-slab mixtures) are summed out exactly using precomputed sparse unit-aggregation matrices.
+  - Multi-chain draws are automatically aligned (`align = TRUE`) via `jaba.ir::align_draws()` to resolve label-switching, sign-flipping, and factor-rotation indeterminacies.
 - **Broad Distribution & Constraint Coverage**
   - Supports `normal`, `lognormal`, `half_normal`, `student_t`, `half_t`, `cauchy`, `half_cauchy`, `exponential`, `gamma`, `inv_gamma`, `wishart`, `inv_wishart`, `beta`, `beta_proportion`, `uniform`, `weibull`, `logistic`, `double_exponential`, `asymmetric_laplace`, `bernoulli`, `binomial`, `poisson`, `negative_binomial`, `zero_inflated_poisson`, `categorical`, `ordered_logistic`, `ordered_probit`, `partial_credit`, `dirichlet`, `lkj_corr`, `multi_normal`, `loglik`, `ar1`, `random_walk`, `fix()`, `ordered()`, and `lower`/`upper` truncation.
 - **AD-Safe & Fork-Safe Engineering**
@@ -38,8 +39,9 @@ library(jaba.nuts)
 
 m <- jaba_model({
   b     ~ normal(0, 2, dim = J)
-  theta ~ normal(0, 1, dim = N)
-  y     ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+  theta ~ normal(0, 1, dim = N) |> latent()
+  eta   <- theta[person] - b[item]
+  y     ~ bernoulli(logit = eta) |> manifest()
 })
 
 g <- jaba_graph(m, dat)
@@ -49,7 +51,7 @@ f_joint <- fit(g, nuts(draws = 500, warmup = 500, chains = 2, seed = 1))
 
 # 2. RTMB sparse Laplace-marginalized HMC/NUTS over theta
 f_lap <- fit(
-  g |> integrate_out(theta),
+  g,
   nuts(draws = 500, warmup = 500, chains = 2, seed = 1, laplace = TRUE, adapt_delta = 0.9)
 )
 

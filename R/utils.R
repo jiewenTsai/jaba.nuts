@@ -52,7 +52,7 @@ nuts_peel_node_rhs <- function(rhs, dist = NULL) {
       cargs <- as.list(cur)[-(1:2)]
       out$censor <- list(lower_expr = cargs[["lower"]], upper_expr = cargs[["upper"]])
       cur <- cur[[2L]]
-    } else if (fn == "cut") {
+    } else if (fn %in% c("cut", "manifest")) {
       cur <- cur[[2L]]
     } else {
       break
