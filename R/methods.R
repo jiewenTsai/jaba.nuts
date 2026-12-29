@@ -1,5 +1,5 @@
 # S3 methods strictly on `jaba_nuts_fit` (and `summary.jaba_nuts_fit`).
-# NEVER registers methods on `jaba_graph_fit` — jaba.ir owns `*.jaba_graph_fit` and delegates via NextMethod().
+# NEVER registers methods on `jaba_graph_fit` — jaba.graph owns `*.jaba_graph_fit` and delegates via NextMethod().
 
 #' Extract posterior draws from a `jaba_nuts_fit`
 #'
@@ -131,9 +131,9 @@ confint.jaba_nuts_fit <- function(object, parm, level = 0.95, ...) {
   ci
 }
 
-#' @exportS3Method jaba.ir::smooth_curve
+#' @exportS3Method jaba.graph::smooth_curve
 smooth_curve.jaba_nuts_fit <- function(fit, basis, slope = "slope", w = "w", at = NULL, level = 0.95, ...) {
-  jaba.ir::smooth_curve(fit$draws, basis, slope = slope, w = w, at = at, level = level)
+  jaba.graph::smooth_curve(fit$draws, basis, slope = slope, w = w, at = at, level = level)
 }
 
 # Reconstruct named list of natural-scale parameter arrays from a flat draw vector
@@ -158,7 +158,7 @@ nuts_flat_to_list <- function(vec, par_shapes = NULL, fixed_only_vals = NULL) {
   out
 }
 
-#' @exportS3Method jaba.ir::fit_worlds
+#' @exportS3Method jaba.graph::fit_worlds
 fit_worlds.jaba_nuts_fit <- function(f) {
   if (isTRUE(f$laplace) && !is.null(f$random_draws) && !is.null(f$worlds_idx)) {
     comb <- cbind(f$draws[f$worlds_idx, , drop = FALSE], f$random_draws)
@@ -175,7 +175,7 @@ fit_worlds.jaba_nuts_fit <- function(f) {
   list(n = length(worlds), weight = NULL, values = function(i) worlds[[i]])
 }
 
-#' @exportS3Method jaba.ir::fit_values
+#' @exportS3Method jaba.graph::fit_values
 fit_values.jaba_nuts_fit <- function(f, n = 1) {
   n <- as.integer(n)
   if (isTRUE(f$laplace) && !is.null(f$random_draws) && !is.null(f$worlds_idx)) {
@@ -187,7 +187,7 @@ fit_values.jaba_nuts_fit <- function(f, n = 1) {
   lapply(idx, function(i) nuts_flat_to_list(f$draws[i, ], f$par_shapes, f$fixed_only_vals))
 }
 
-#' @exportS3Method jaba.ir::fit_scores
+#' @exportS3Method jaba.graph::fit_scores
 fit_scores.jaba_nuts_fit <- function(f, v) {
   if (!is.null(f$random_summary) && v %in% names(f$random_summary)) {
     sm <- f$random_summary[[v]]

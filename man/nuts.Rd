@@ -6,7 +6,7 @@
 \alias{nuts_diagnostics.jaba_nuts_fit}
 \title{Fit a jaba Graph with RTMB and Stan HMC/NUTS (tmbstan)}
 \description{
-Compiles a \code{jaba.ir::jaba_graph()} directly into an unconstrained
+Compiles a \code{jaba.graph::jaba_graph()} directly into an unconstrained
 \code{RTMB::MakeADFun()} objective and samples the posterior using Stan's
 No-U-Turn Sampler via \code{tmbstan::tmbstan()}.
 }
@@ -46,7 +46,7 @@ nuts_diagnostics(x, ...)
 using RTMB's sparse Laplace approximation inside \code{tmbstan}.}
 \item{random}{Optional character vector of continuous parameter names to
 marginalize via Laplace when \code{laplace = TRUE}. If \code{NULL}, continuous
-variables marked with \code{jaba.ir::integrate_out()} are used.}
+variables marked with \code{jaba.graph::integrate_out()} are used.}
 \item{cores}{Integer number of CPU cores. Values greater than 1 emit a warning
 and are forced to \code{1L} for RTMB external pointer safety.}
 \item{adapt_delta}{Optional target Metropolis acceptance rate forwarded inside
@@ -62,7 +62,7 @@ Stan's \code{control} list.}
 \code{0L}, silent).}
 \item{align}{Logical; if \code{TRUE} (default), automatically aligns draws
 across chains for detected graph symmetries (label-switching, sign-flipping,
-and orthogonal Procrustes rotation) via \code{jaba.ir::align_draws()}.}
+and orthogonal Procrustes rotation) via \code{jaba.graph::align_draws()}.}
 \item{...}{Unused; unknown arguments or \code{objective} raise an error.}
 \item{x}{A fitted \code{jaba_nuts_fit} object returned by \code{fit(g, nuts(...))}.}
 \item{include_random}{Logical; if \code{TRUE} on a \code{laplace = TRUE} fit,
@@ -83,14 +83,14 @@ Two sampling modes are supported:
 \value{
 \code{nuts()} returns a method object of class
 \code{c("jaba_method_nuts_tmb", "jaba_method_nuts", "jaba_method")} for
-\code{jaba.ir::fit()}.
+\code{jaba.graph::fit()}.
 \code{draws()} returns a numeric matrix of natural-scale posterior draws.
 \code{nuts_diagnostics()} returns a named list of Stan convergence and HMC
 sampler diagnostics.
 }
 \examples{
 \dontrun{
-library(jaba.ir)
+library(jaba.graph)
 library(jaba.nuts)
 
 m <- jaba_model({

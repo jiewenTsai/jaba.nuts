@@ -259,7 +259,7 @@ nuts_build_transform <- function(name, dims, dist, lower = NULL, upper = NULL,
            call. = FALSE)
     }
     ax <- if (identical(ordered_axis, "default")) NULL else as.integer(ordered_axis)
-    blocks <- jaba.ir::ordered_blocks(dims, axis = ax)
+    blocks <- jaba.graph::ordered_blocks(dims, axis = ax)
     lo_scalar <- lo_vec[1L]
     has_lo <- is.finite(lo_scalar)
     n_u <- n_elem

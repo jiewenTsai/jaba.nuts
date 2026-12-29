@@ -2,7 +2,7 @@
 
 `%||%` <- function(a, b) if (is.null(a)) b else a
 
-# Discrete DSL distribution names (avoid calling jaba.ir::ir_discrete_dists as a function)
+# Discrete DSL distribution names (avoid calling jaba.graph::ir_discrete_dists as a function)
 nuts_discrete_dists <- c(
   "categorical", "cat", "bernoulli", "bern", "markov",
   "binomial", "poisson", "negative_binomial", "neg_binomial",
@@ -126,7 +126,7 @@ nuts_normalize_data <- function(g) {
   dat
 }
 
-# Natural-scale parameter element names matching jaba.ir column-major conventions
+# Natural-scale parameter element names matching jaba.graph column-major conventions
 nuts_elem_names <- function(v, dims) {
   dims <- as.integer(dims)
   n <- prod(dims)
@@ -225,7 +225,7 @@ nuts_make_eval_env <- function(data, model_env = NULL) {
   assign("diag<-", RTMB::ADoverload("diag<-"), envir = env)
   assign("[", nuts_ad_bracket, envir = env)
 
-  # Link & math functions (canonical R names AND jaba.ir dsl_rename_funs aliases)
+  # Link & math functions (canonical R names AND jaba.graph dsl_rename_funs aliases)
   assign("plogis", nuts_plogis, envir = env)
   assign("ilogit", nuts_plogis, envir = env)
   assign("expit", nuts_plogis, envir = env)
@@ -273,7 +273,7 @@ nuts_make_eval_env <- function(data, model_env = NULL) {
   }, envir = env)
 
   # User-registered custom elementwise functions
-  custom_funs <- getOption("jaba.ir.custom_funs", list())
+  custom_funs <- getOption("jaba.graph.custom_funs", list())
   for (fn_nm in names(custom_funs)) {
     assign(fn_nm, custom_funs[[fn_nm]], envir = env)
   }

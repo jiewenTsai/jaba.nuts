@@ -2,7 +2,7 @@ Package: jaba.nuts
 Title: RTMB and tmbstan HMC/NUTS Backend for 'jaba' Graphs
 Version: 0.1.0
 Authors@R: person("Jie-Wen", "Tsai", email = "tsai.jiewen@gmail.com", role = c("aut", "cre", "cph"))
-Description: Compiles 'jaba.ir' probabilistic graphs directly into
+Description: Compiles 'jaba.graph' probabilistic graphs directly into
     'RTMB::MakeADFun()' objectives and samples posteriors with Stan's
     No-U-Turn Sampler via 'tmbstan'. Supports joint HMC/NUTS over all
     continuous unknowns, RTMB sparse Laplace marginalization over random
@@ -11,7 +11,7 @@ Description: Compiles 'jaba.ir' probabilistic graphs directly into
 Depends:
     R (>= 4.4.0)
 Imports:
-    jaba.ir (>= 0.8.1),
+    jaba.graph (>= 0.8.1),
     Matrix,
     rstan,
     RTMB,
@@ -19,7 +19,6 @@ Imports:
     tmbstan,
     utils
 Suggests:
-    jaba.rtmb,
     posterior,
     testthat (>= 3.0.0)
 License: GPL (>= 3)

@@ -2,16 +2,16 @@
 
 #' Fit a `jaba` graph with RTMB and Stan HMC/NUTS (`tmbstan`)
 #'
-#' Compiles a [jaba.ir::jaba_graph()] directly into an unconstrained
+#' Compiles a [jaba.graph::jaba_graph()] directly into an unconstrained
 #' `RTMB::MakeADFun()` objective and samples the posterior using Stan's
 #' No-U-Turn Sampler via [tmbstan::tmbstan()].
 #'
 #' Two inference modes are supported:
 #' * `laplace = FALSE` (default): joint HMC/NUTS over all continuous unknowns;
-#'   discrete latent variables must be placed in [jaba.ir::integrate_out()] and
+#'   discrete latent variables must be placed in [jaba.graph::integrate_out()] and
 #'   are summed out exactly.
 #' * `laplace = TRUE`: RTMB sparse Laplace marginalization over continuous
-#'   random effects (specified via [jaba.ir::integrate_out()] or `random`),
+#'   random effects (specified via [jaba.graph::integrate_out()] or `random`),
 #'   sampling the remaining hyperparameters and fixed effects with `tmbstan`
 #'   and recovering conditional posterior summaries and worlds for the random
 #'   effects.
@@ -24,7 +24,7 @@
 #'   using RTMB's sparse Laplace approximation inside `tmbstan`.
 #' @param random Optional character vector of continuous parameter names to
 #'   marginalize via Laplace when `laplace = TRUE`. If `NULL`, continuous
-#'   variables marked with [jaba.ir::integrate_out()] are used.
+#'   variables marked with [jaba.graph::integrate_out()] are used.
 #' @param cores Integer number of CPU cores. Because RTMB `TMBad` external
 #'   pointers are not fork-safe, values `> 1` emit a warning and are forced to
 #'   `1L`.
@@ -43,17 +43,17 @@
 #'   silent).
 #' @param align Logical; if `TRUE` (default), automatically aligns draws across
 #'   chains for detected graph symmetries (label-switching, sign-flipping, and
-#'   orthogonal Procrustes rotation) via [jaba.ir::align_draws()].
+#'   orthogonal Procrustes rotation) via [jaba.graph::align_draws()].
 #' @param ... Unused; passing `objective` or unknown arguments raises an error.
 #' @return A method object of class `c("jaba_method_nuts_tmb", "jaba_method_nuts", "jaba_method")`
-#'   for [jaba.ir::fit()].
+#'   for [jaba.graph::fit()].
 #' @export
 nuts <- function(draws = 1000L, warmup = 1000L, chains = 4L, seed = 1L,
                  laplace = FALSE, random = NULL, cores = 1L,
                  adapt_delta = NULL, max_treedepth = NULL,
                  control = list(), init = "random", start = NULL,
                  refresh = 0L, align = TRUE, ...) {
-  jaba.ir::graph_method_dots("nuts", ...)
+  jaba.graph::graph_method_dots("nuts", ...)
   if (!is.numeric(draws) || length(draws) != 1L || is.na(draws) || draws < 1) {
     stop("nuts(): `draws` must be a positive integer", call. = FALSE)
   }
@@ -67,7 +67,7 @@ nuts <- function(draws = 1000L, warmup = 1000L, chains = 4L, seed = 1L,
     stop("nuts(): `control` must be a named list", call. = FALSE)
   }
 
-  m <- jaba.ir::graph_method(
+  m <- jaba.graph::graph_method(
     "nuts",
     args = list(
       draws = as.integer(draws),
@@ -362,7 +362,7 @@ nuts_build_start_inits <- function(start, vars, transforms, chains) {
   rep(list(as.numeric(u0)), chains)
 }
 
-#' @exportS3Method jaba.ir::fit_graph
+#' @exportS3Method jaba.graph::fit_graph
 fit_graph.jaba_method_nuts_tmb <- function(method, g) {
   a <- method$args
 
@@ -441,7 +441,7 @@ fit_graph.jaba_method_nuts_tmb <- function(method, g) {
       lp_mat <- raw_arr[, , "lp__", drop = TRUE]
       lp_vec <- if (is.matrix(lp_mat)) as.numeric(lp_mat) else as.numeric(lp_mat)
     }
-    aligned <- jaba.ir::align_draws(g, nat_draws, chains = n_chains, log_post = lp_vec)
+    aligned <- jaba.graph::align_draws(g, nat_draws, chains = n_chains, log_post = lp_vec)
     align_info <- attr(aligned, "alignment")
     attr(aligned, "alignment") <- NULL
     nat_draws <- aligned

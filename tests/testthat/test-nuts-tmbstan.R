@@ -9,16 +9,16 @@ test_that("normal linear regression recovers parameters and reports Stan diagnos
   sigma_true <- 0.6
   y <- rnorm(n, beta0_true + beta1_true * x, sigma_true)
 
-  m <- jaba.ir::jaba_model({
+  m <- jaba.graph::jaba_model({
     beta0 ~ normal(0, 5)
     beta1 ~ normal(0, 5)
     sigma ~ half_normal(2)
     mu <- beta0 + beta1 * x
     y ~ normal(mu, sigma, observed = TRUE)
   })
-  g <- jaba.ir::jaba_graph(m, list(x = x, y = y))
+  g <- jaba.graph::jaba_graph(m, list(x = x, y = y))
 
-  f <- jaba.ir::fit(g, jaba.nuts::nuts(draws = 300L, warmup = 300L, chains = 2L, seed = 101L))
+  f <- jaba.graph::fit(g, jaba.nuts::nuts(draws = 300L, warmup = 300L, chains = 2L, seed = 101L))
   expect_s3_class(f, "jaba_graph_fit")
   expect_s3_class(f, "jaba_nuts_fit")
 
@@ -71,7 +71,7 @@ test_that("2PL IRT works with laplace = FALSE, laplace = TRUE + integrate_out(),
   item <- rep(seq_len(J), times = N)
   y <- rbinom(N * J, 1L, plogis(a_true[item] * (theta_true[person] - b_true[item])))
 
-  m <- jaba.ir::jaba_model({
+  m <- jaba.graph::jaba_model({
     a ~ lognormal(0, 0.5, dim = J)
     b ~ normal(0, 2, dim = J)
     theta ~ normal(0, 1, dim = N)
@@ -79,35 +79,35 @@ test_that("2PL IRT works with laplace = FALSE, laplace = TRUE + integrate_out(),
     y ~ bernoulli(logit = eta, observed = TRUE)
   })
   dat <- list(y = y, person = person, item = item, N = N, J = J)
-  g <- jaba.ir::jaba_graph(m, dat)
-  g_int <- g |> jaba.ir::integrate_out(theta)
+  g <- jaba.graph::jaba_graph(m, dat)
+  g_int <- g |> jaba.graph::integrate_out(theta)
 
   # laplace = FALSE rejects continuous integrate_out(theta)
   expect_error(
-    jaba.ir::fit(g_int, jaba.nuts::nuts(draws = 50L, warmup = 50L, chains = 1L, laplace = FALSE)),
+    jaba.graph::fit(g_int, jaba.nuts::nuts(draws = 50L, warmup = 50L, chains = 1L, laplace = FALSE)),
     "integrated out"
   )
 
   # laplace = TRUE without random or integrate_out rejects cleanly
   expect_error(
-    jaba.ir::fit(g, jaba.nuts::nuts(draws = 50L, warmup = 50L, chains = 1L, laplace = TRUE)),
+    jaba.graph::fit(g, jaba.nuts::nuts(draws = 50L, warmup = 50L, chains = 1L, laplace = TRUE)),
     "requires at least one continuous random effect"
   )
 
   # 1. Joint HMC/NUTS (laplace = FALSE)
-  f_joint <- suppressWarnings(jaba.ir::fit(
+  f_joint <- suppressWarnings(jaba.graph::fit(
     g,
     jaba.nuts::nuts(draws = 250L, warmup = 250L, chains = 2L, seed = 202L, laplace = FALSE)
   ))
 
   # 2. Laplace via integrate_out(theta)
-  f_lap_int <- suppressWarnings(jaba.ir::fit(
+  f_lap_int <- suppressWarnings(jaba.graph::fit(
     g_int,
     jaba.nuts::nuts(draws = 250L, warmup = 250L, chains = 2L, seed = 202L, laplace = TRUE)
   ))
 
   # 3. Laplace via explicit random = "theta"
-  f_lap_rnd <- suppressWarnings(jaba.ir::fit(
+  f_lap_rnd <- suppressWarnings(jaba.graph::fit(
     g,
     jaba.nuts::nuts(draws = 250L, warmup = 250L, chains = 2L, seed = 202L, laplace = TRUE, random = "theta")
   ))
@@ -132,7 +132,7 @@ test_that("2PL IRT works with laplace = FALSE, laplace = TRUE + integrate_out(),
   expect_length(pred_resp, N * J)
   expect_true(all(pred_resp > 0 & pred_resp < 1))
 
-  w <- jaba.ir::fit_worlds(f_lap_int)
+  w <- jaba.graph::fit_worlds(f_lap_int)
   expect_true(w$n > 0L && w$n <= 400L)
   expect_true(all(c("a", "b", "theta") %in% names(w$values(1L))))
 
@@ -148,13 +148,13 @@ test_that("non-GLLVAM distributions (weibull and beta_proportion) recover true p
   scale_true <- 3.5
   y_w <- rweibull(n_w, shape = shape_true, scale = scale_true)
 
-  m_w <- jaba.ir::jaba_model({
+  m_w <- jaba.graph::jaba_model({
     k ~ lognormal(0, 1)
     lam ~ lognormal(0, 1)
     y ~ weibull(k, lam, observed = TRUE)
   })
-  g_w <- jaba.ir::jaba_graph(m_w, list(y = y_w))
-  f_w <- jaba.ir::fit(g_w, jaba.nuts::nuts(draws = 250L, warmup = 250L, chains = 2L, seed = 303L))
+  g_w <- jaba.graph::jaba_graph(m_w, list(y = y_w))
+  f_w <- jaba.graph::fit(g_w, jaba.nuts::nuts(draws = 250L, warmup = 250L, chains = 2L, seed = 303L))
   est_w <- coef(f_w)
   expect_lt(abs(est_w[["k"]] - shape_true), 0.4)
   expect_lt(abs(est_w[["lam"]] - scale_true), 0.5)
@@ -169,15 +169,15 @@ test_that("non-GLLVAM distributions (weibull and beta_proportion) recover true p
   y_b <- rbeta(n_b, mu_b * phi_true, (1 - mu_b) * phi_true)
   y_b <- pmin(pmax(y_b, 1e-4), 1 - 1e-4)
 
-  m_b <- jaba.ir::jaba_model({
+  m_b <- jaba.graph::jaba_model({
     b0 ~ normal(0, 3)
     b1 ~ normal(0, 3)
     phi ~ gamma(2, 0.1)
     mu <- plogis(b0 + b1 * x)
     y ~ beta_proportion(mu, phi, observed = TRUE)
   })
-  g_b <- jaba.ir::jaba_graph(m_b, list(x = x_b, y = y_b))
-  f_b <- jaba.ir::fit(g_b, jaba.nuts::nuts(draws = 250L, warmup = 250L, chains = 2L, seed = 304L))
+  g_b <- jaba.graph::jaba_graph(m_b, list(x = x_b, y = y_b))
+  f_b <- jaba.graph::fit(g_b, jaba.nuts::nuts(draws = 250L, warmup = 250L, chains = 2L, seed = 304L))
   est_b <- coef(f_b)
   expect_lt(abs(est_b[["b0"]] - b0_true), 0.2)
   expect_lt(abs(est_b[["b1"]] - b1_true), 0.2)
@@ -200,17 +200,17 @@ test_that("discrete marginalization (2-class LCA with integrate_out) works with 
   y <- rbinom(N * J, 1L, p_true[cbind(cls[person], item)])
 
   # Break label switching with an ordered intercept on item 1 or check sorted prevalences
-  m_lca <- jaba.ir::jaba_model({
+  m_lca <- jaba.graph::jaba_model({
     pi ~ dirichlet(alpha)
     c ~ categorical(p = pi, dim = N)
     p ~ beta(2, 2, dim = c(C, J))
     y ~ bernoulli(p = p[c[person], item], observed = TRUE)
   })
   dat_lca <- list(y = y, person = person, item = item, N = N, J = J, C = C, alpha = c(2, 2))
-  g_lca <- jaba.ir::jaba_graph(m_lca, dat_lca) |> jaba.ir::integrate_out(c)
+  g_lca <- jaba.graph::jaba_graph(m_lca, dat_lca) |> jaba.graph::integrate_out(c)
 
   # Use 1 chain to avoid inter-chain label switching in symmetric LCA
-  f_lca <- suppressWarnings(jaba.ir::fit(
+  f_lca <- suppressWarnings(jaba.graph::fit(
     g_lca,
     jaba.nuts::nuts(draws = 250L, warmup = 250L, chains = 1L, seed = 404L)
   ))
@@ -240,15 +240,15 @@ test_that("ordered_logistic, ordered_probit (left-tail sign flip), lkj_corr, and
     y_ord[r] <- sample.int(K, 1L, prob = c(p1, p2, p3))
   }
 
-  m_grm <- jaba.ir::jaba_model({
+  m_grm <- jaba.graph::jaba_model({
     k ~ normal(0, 3, dim = c(J, 2)) |> ordered()
     theta ~ normal(0, 1, dim = N)
     y ~ ordered_logistic(theta[person], k[item, ], observed = TRUE)
   })
   dat_grm <- list(y = y_ord, person = person, item = item, N = N, J = J)
-  g_grm <- jaba.ir::jaba_graph(m_grm, dat_grm)
-  f_grm <- suppressWarnings(jaba.ir::fit(
-    g_grm |> jaba.ir::integrate_out(theta),
+  g_grm <- jaba.graph::jaba_graph(m_grm, dat_grm)
+  f_grm <- suppressWarnings(jaba.graph::fit(
+    g_grm |> jaba.graph::integrate_out(theta),
     jaba.nuts::nuts(draws = 200L, warmup = 200L, chains = 2L, seed = 505L, laplace = TRUE)
   ))
   est_k <- coef(f_grm)
@@ -258,13 +258,13 @@ test_that("ordered_logistic, ordered_probit (left-tail sign flip), lkj_corr, and
   }
 
   # Also test ordered_probit (including large positive cutpoints via left-tail sign flip)
-  m_op <- jaba.ir::jaba_model({
+  m_op <- jaba.graph::jaba_model({
     k ~ normal(0, 3, dim = c(J, 2)) |> ordered()
     theta ~ normal(0, 1, dim = N)
     y ~ ordered_probit(theta[person], k[item, ], observed = TRUE)
   })
-  g_op <- jaba.ir::jaba_graph(m_op, dat_grm) |> jaba.ir::integrate_out(theta)
-  f_op <- suppressWarnings(jaba.ir::fit(
+  g_op <- jaba.graph::jaba_graph(m_op, dat_grm) |> jaba.graph::integrate_out(theta)
+  f_op <- suppressWarnings(jaba.graph::fit(
     g_op,
     jaba.nuts::nuts(draws = 150L, warmup = 150L, chains = 1L, seed = 506L, laplace = TRUE)
   ))
@@ -278,14 +278,14 @@ test_that("ordered_logistic, ordered_probit (left-tail sign flip), lkj_corr, and
   L_true <- t(chol(S_true))
   Y_mv <- matrix(rnorm(N_mv * 2L), N_mv, 2L) %*% t(L_true)
 
-  m_mv <- jaba.ir::jaba_model({
+  m_mv <- jaba.graph::jaba_model({
     mu ~ normal(0, 3, dim = 2)
     sd_v ~ half_normal(2, dim = 2)
     R ~ lkj_corr(2, dim = 2)
     Y ~ multi_normal(mu, sd = sd_v, corr = R, observed = TRUE)
   })
-  g_mv <- jaba.ir::jaba_graph(m_mv, list(Y = Y_mv))
-  f_mv <- jaba.ir::fit(g_mv, jaba.nuts::nuts(draws = 250L, warmup = 250L, chains = 2L, seed = 507L))
+  g_mv <- jaba.graph::jaba_graph(m_mv, list(Y = Y_mv))
+  f_mv <- jaba.graph::fit(g_mv, jaba.nuts::nuts(draws = 250L, warmup = 250L, chains = 2L, seed = 507L))
   est_mv <- coef(f_mv)
   expect_equal(est_mv[["R[1, 1]"]], 1, tolerance = 1e-10)
   expect_equal(est_mv[["R[2, 2]"]], 1, tolerance = 1e-10)
@@ -298,10 +298,10 @@ test_that("ordered_logistic, ordered_probit (left-tail sign flip), lkj_corr, and
 test_that("control forwarding, cores > 1 warning, smooth_curve(), fix(), and zero S3 collision with jaba.rtmb", {
   set.seed(606)
   age <- runif(60L, 6, 18)
-  sm <- jaba.ir::smooth_basis(age, k = 8L)
+  sm <- jaba.graph::smooth_basis(age, k = 8L)
   y <- 1 + 0.6 * sin((age - 6) / 12 * pi) + rnorm(60L, 0, 0.3)
 
-  m_sm <- jaba.ir::jaba_model({
+  m_sm <- jaba.graph::jaba_model({
     level ~ normal(0, 5)
     slope ~ normal(0, 2)
     curve_sd ~ gamma(2, 2)
@@ -311,12 +311,12 @@ test_that("control forwarding, cores > 1 warning, smooth_curve(), fix(), and zer
     y ~ normal(curve, sigma, observed = TRUE)
   })
   dat_sm <- list(y = y, line = sm$line, wiggle = sm$wiggle, K = sm$K)
-  g_sm <- jaba.ir::jaba_graph(m_sm, dat_sm)
+  g_sm <- jaba.graph::jaba_graph(m_sm, dat_sm)
 
   # Forwarding adapt_delta = 0.9 via control AND cores > 1 warning
   warns_cores <- character(0)
   f_sm <- withCallingHandlers(
-    jaba.ir::fit(
+    jaba.graph::fit(
       g_sm,
       jaba.nuts::nuts(
         draws = 150L, warmup = 150L, chains = 2L, seed = 606L,
@@ -331,20 +331,20 @@ test_that("control forwarding, cores > 1 warning, smooth_curve(), fix(), and zer
   expect_true(any(grepl("cores > 1 is not supported", warns_cores, fixed = TRUE)))
 
   # smooth_curve() delegation
-  cv <- jaba.ir::smooth_curve(f_sm, sm, at = seq(7, 17, length.out = 11L))
+  cv <- jaba.graph::smooth_curve(f_sm, sm, at = seq(7, 17, length.out = 11L))
   expect_s3_class(cv, "data.frame")
   expect_equal(nrow(cv), 11L)
   expect_true(all(c("x", "curve", "se", "lower", "upper") %in% names(cv)))
   expect_true(all(is.finite(cv$curve)))
 
   # fix() element preservation
-  m_fix <- jaba.ir::jaba_model({
+  m_fix <- jaba.graph::jaba_model({
     b ~ normal(0, 2, dim = 2) |> fix(c(0, NA))
     y ~ normal(b[grp], 0.5, observed = TRUE)
   })
   dat_fix <- list(grp = rep(1:2, each = 20L), y = c(rnorm(20L, 0, 0.5), rnorm(20L, 2, 0.5)))
-  g_fix <- jaba.ir::jaba_graph(m_fix, dat_fix)
-  f_fix <- suppressWarnings(jaba.ir::fit(
+  g_fix <- jaba.graph::jaba_graph(m_fix, dat_fix)
+  f_fix <- suppressWarnings(jaba.graph::fit(
     g_fix,
     jaba.nuts::nuts(draws = 150L, warmup = 150L, chains = 1L, seed = 607L)
   ))
@@ -369,13 +369,13 @@ test_that("inv_wishart, uniform, lower-truncated normal, and simulate() work cle
   N_iw <- 50L
   S_true <- matrix(c(1.5, 0.6, 0.6, 1.0), 2L, 2L)
   Y_iw <- matrix(rnorm(N_iw * 2L), N_iw, 2L) %*% chol(S_true)
-  m_iw <- jaba.ir::jaba_model({
+  m_iw <- jaba.graph::jaba_model({
     mu ~ normal(0, 3, dim = 2)
     Sigma ~ inv_wishart(5, Psi)
     Y ~ multi_normal(mu, cov = Sigma, observed = TRUE)
   })
-  g_iw <- jaba.ir::jaba_graph(m_iw, list(Y = Y_iw, Psi = diag(2L)))
-  f_iw <- suppressWarnings(jaba.ir::fit(
+  g_iw <- jaba.graph::jaba_graph(m_iw, list(Y = Y_iw, Psi = diag(2L)))
+  f_iw <- suppressWarnings(jaba.graph::fit(
     g_iw,
     jaba.nuts::nuts(draws = 200L, warmup = 200L, chains = 2L, seed = 707L)
   ))
@@ -386,13 +386,13 @@ test_that("inv_wishart, uniform, lower-truncated normal, and simulate() work cle
 
   # 2. uniform(0, 10) + truncated normal(lower = 0) + simulate()
   y_tr <- rnorm(60L, 2.5, 0.8)
-  m_tr <- jaba.ir::jaba_model({
+  m_tr <- jaba.graph::jaba_model({
     mu ~ normal(0, 5, lower = 0)
     sigma ~ uniform(0, 10)
     y ~ normal(mu, sigma, observed = TRUE)
   })
-  g_tr <- jaba.ir::jaba_graph(m_tr, list(y = y_tr))
-  f_tr <- suppressWarnings(jaba.ir::fit(
+  g_tr <- jaba.graph::jaba_graph(m_tr, list(y = y_tr))
+  f_tr <- suppressWarnings(jaba.graph::fit(
     g_tr,
     jaba.nuts::nuts(draws = 200L, warmup = 200L, chains = 2L, seed = 708L)
   ))
@@ -437,12 +437,12 @@ test_that("weibull density and censor() match exact stats::dweibull / pweibull a
   t_raw <- stats::rweibull(N_w, shape = k_true, scale = exp(b0_true))
   y_c <- pmin(t_raw, cn)
 
-  m_cw <- jaba.ir::jaba_model({
+  m_cw <- jaba.graph::jaba_model({
     k ~ gamma(3, 2)
     b0 ~ normal(0, 2)
     y ~ weibull(k, exp(b0), observed = TRUE) |> censor(upper = cn)
   })
-  g_cw <- jaba.ir::jaba_graph(m_cw, list(y = y_c, cn = cn))
+  g_cw <- jaba.graph::jaba_graph(m_cw, list(y = y_c, cn = cn))
   comp_cw <- jaba.nuts:::nuts_compile_graph(g_cw, laplace = FALSE)
 
   # Verify exact compiled NLL at a test point
@@ -456,7 +456,7 @@ test_that("weibull density and censor() match exact stats::dweibull / pweibull a
   lp_exact <- stats::dgamma(k_t, 3, 2, log = TRUE) + stats::dnorm(b0_t, 0, 2, log = TRUE)
   expect_equal(as.numeric(comp_cw$obj$fn(u_t)), -(ll_exact + lp_exact + lj_t), tolerance = 1e-11)
 
-  f_cw <- jaba.ir::fit(g_cw, jaba.nuts::nuts(draws = 250L, warmup = 250L, chains = 2L, seed = 801L))
+  f_cw <- jaba.graph::fit(g_cw, jaba.nuts::nuts(draws = 250L, warmup = 250L, chains = 2L, seed = 801L))
   est_cw <- coef(f_cw)
   expect_equal(nuts_diagnostics(f_cw)$divergent, 0L)
   expect_lt(abs(est_cw[["k"]] - k_true), 0.35)
@@ -474,12 +474,12 @@ test_that("wishart and multi_normal(prec = ...) match exact density and sample c
   Y_g <- matrix(stats::rnorm(N_g * P), N_g, P) %*% chol(solve(Pr_true)) + rep(mu_true, each = N_g)
   I3 <- diag(P)
 
-  m_ggm <- jaba.ir::jaba_model({
+  m_ggm <- jaba.graph::jaba_model({
     mu ~ normal(0, 1, dim = 3)
     Pr ~ wishart(5, I3)
     y ~ multi_normal(mu, prec = Pr, observed = TRUE)
   })
-  g_ggm <- jaba.ir::jaba_graph(m_ggm, list(y = Y_g, I3 = I3))
+  g_ggm <- jaba.graph::jaba_graph(m_ggm, list(y = Y_g, I3 = I3))
   comp_ggm <- jaba.nuts:::nuts_compile_graph(g_ggm, laplace = FALSE)
 
   # Exact log-posterior + log-Jacobian match against analytical formula
@@ -501,7 +501,7 @@ test_that("wishart and multi_normal(prec = ...) match exact density and sample c
   expect_true(all(is.finite(as.numeric(comp_ggm$obj$gr(u_ext)))))
 
   # End-to-end NUTS recovery with 0 divergences
-  f_ggm <- jaba.ir::fit(g_ggm, jaba.nuts::nuts(draws = 250L, warmup = 250L, chains = 2L, seed = 802L))
+  f_ggm <- jaba.graph::fit(g_ggm, jaba.nuts::nuts(draws = 250L, warmup = 250L, chains = 2L, seed = 802L))
   dg_ggm <- nuts_diagnostics(f_ggm)
   expect_equal(dg_ggm$divergent, 0L)
   expect_lt(dg_ggm$max_rhat, 1.05)
@@ -524,7 +524,7 @@ test_that("2D binary discrete enumeration (DINA and higher-order DINA) matches e
   m_true <- as.integer((A_true %*% t(Q) == rep(rowSums(Q), each = N))[cbind(grid_pi$person, grid_pi$item)])
   y_dina <- stats::rbinom(nrow(grid_pi), 1L, ifelse(m_true == 1L, 1 - s_true[grid_pi$item], g_true[grid_pi$item]))
 
-  m_dina <- jaba.ir::jaba_model({
+  m_dina <- jaba.graph::jaba_model({
     pk ~ beta(1, 1, dim = K)
     alpha ~ bernoulli(pk, dim = c(N, K)) |> enumerate()
     g ~ beta(2, 8, dim = J)
@@ -533,7 +533,7 @@ test_that("2D binary discrete enumeration (DINA and higher-order DINA) matches e
     y ~ bernoulli(p = m * (1 - s[item]) + (1 - m) * g[item], observed = TRUE)
   })
   dat_dina <- list(y = y_dina, person = grid_pi$person, item = grid_pi$item, N = N, J = J, K = K, Q = Q)
-  g_dina <- jaba.ir::jaba_graph(m_dina, dat_dina)
+  g_dina <- jaba.graph::jaba_graph(m_dina, dat_dina)
   comp_dina <- jaba.nuts:::nuts_compile_graph(g_dina, laplace = FALSE)
 
   # Exact brute-force 2^K marginal log-likelihood verification
@@ -557,7 +557,7 @@ test_that("2D binary discrete enumeration (DINA and higher-order DINA) matches e
   expect_equal(as.numeric(comp_dina$obj$fn(u_vec)), -(ll_exact + lp_exact + lj_tot), tolerance = 1e-10)
 
   # Higher-order DINA 2D column-broadcast (la * theta - d) compiles with exact finite gradient
-  m_ho <- jaba.ir::jaba_model({
+  m_ho <- jaba.graph::jaba_model({
     d ~ normal(0, 1, dim = K)
     la ~ half_normal(1)
     theta ~ normal(0, 1, dim = N)
@@ -567,13 +567,13 @@ test_that("2D binary discrete enumeration (DINA and higher-order DINA) matches e
     m <- prod(alpha[person, ]^Q[item, ])
     y ~ bernoulli(p = m * (1 - s[item]) + (1 - m) * g[item], observed = TRUE)
   })
-  g_ho <- jaba.ir::jaba_graph(m_ho, dat_dina)
+  g_ho <- jaba.graph::jaba_graph(m_ho, dat_dina)
   comp_ho <- jaba.nuts:::nuts_compile_graph(g_ho, laplace = FALSE)
   expect_true(is.finite(as.numeric(comp_ho$obj$fn(comp_ho$obj$par))))
   expect_true(all(is.finite(as.numeric(comp_ho$obj$gr(comp_ho$obj$par)))))
 
   # End-to-end NUTS fit on DINA
-  f_dina <- suppressWarnings(jaba.ir::fit(
+  f_dina <- suppressWarnings(jaba.graph::fit(
     g_dina,
     jaba.nuts::nuts(draws = 250L, warmup = 250L, chains = 2L, seed = 803L)
   ))
@@ -597,7 +597,7 @@ test_that("covariate categorical(logit = ...), nested 2-level discrete MLCA, and
   grid_lc <- expand.grid(person = seq_len(N), item = seq_len(J))
   y_lc <- stats::rbinom(nrow(grid_lc), 1L, stats::plogis(e_true[cbind(grid_lc$item, z_true[grid_lc$person])]))
 
-  m_lc <- jaba.ir::jaba_model({
+  m_lc <- jaba.graph::jaba_model({
     g0 ~ normal(0, 1)
     g1 ~ normal(0, 1)
     e ~ normal(0, 2, dim = c(J, 2))
@@ -605,7 +605,7 @@ test_that("covariate categorical(logit = ...), nested 2-level discrete MLCA, and
     y ~ bernoulli(logit = e[item, z[person]], observed = TRUE)
   })
   dat_lc <- list(y = y_lc, person = grid_lc$person, item = grid_lc$item, N = N, J = J, x = x, k01 = c(0, 1))
-  g_lc <- jaba.ir::jaba_graph(m_lc, dat_lc)
+  g_lc <- jaba.graph::jaba_graph(m_lc, dat_lc)
   comp_lc <- jaba.nuts:::nuts_compile_graph(g_lc, laplace = FALSE)
 
   Y_lc <- matrix(y_lc, N, J)
@@ -619,7 +619,7 @@ test_that("covariate categorical(logit = ...), nested 2-level discrete MLCA, and
   expect_equal(as.numeric(comp_lc$obj$fn(u_lc)), -(ll_lc + lp_lc), tolerance = 1e-10)
 
   # Single chain avoids inter-chain label switching and recovers |g1|
-  f_lc <- suppressWarnings(jaba.ir::fit(
+  f_lc <- suppressWarnings(jaba.graph::fit(
     g_lc,
     jaba.nuts::nuts(draws = 200L, warmup = 200L, chains = 1L, seed = 804L)
   ))
@@ -640,7 +640,7 @@ test_that("covariate categorical(logit = ...), nested 2-level discrete MLCA, and
   grid_m <- expand.grid(person = seq_len(N_m), item = seq_len(J_m))
   y_m <- stats::rbinom(nrow(grid_m), 1L, stats::plogis(e_m[cbind(grid_m$item, z_sim[grid_m$person])]))
 
-  m_mlca <- jaba.ir::jaba_model({
+  m_mlca <- jaba.graph::jaba_model({
     wh ~ dirichlet(al)
     wl ~ dirichlet(al, dim = 2)
     e ~ normal(0, 2, dim = c(J, 2))
@@ -650,7 +650,7 @@ test_that("covariate categorical(logit = ...), nested 2-level discrete MLCA, and
   })
   dat_m <- list(y = y_m, person = grid_m$person, item = grid_m$item, school = school,
                 N = N_m, J = J_m, S = S_n, al = c(1, 1))
-  g_m <- jaba.ir::jaba_graph(m_mlca, dat_m)
+  g_m <- jaba.graph::jaba_graph(m_mlca, dat_m)
   comp_m <- jaba.nuts:::nuts_compile_graph(g_m, laplace = FALSE)
 
   Y_m <- matrix(y_m, N_m, J_m)
@@ -679,7 +679,7 @@ test_that("covariate categorical(logit = ...), nested 2-level discrete MLCA, and
   grid_sk <- expand.grid(person = seq_len(N_sk), item = seq_len(J_sk))
   y_sk <- stats::rbinom(nrow(grid_sk), 1L, stats::plogis(th_sk[grid_sk$person] - b_sk[grid_sk$item]))
 
-  m_sk <- jaba.ir::jaba_model({
+  m_sk <- jaba.graph::jaba_model({
     b ~ normal(0, 2, dim = J)
     w ~ dirichlet(al)
     mu ~ normal(0, 1, dim = 2) |> ordered()
@@ -689,7 +689,7 @@ test_that("covariate categorical(logit = ...), nested 2-level discrete MLCA, and
     y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
   })
   dat_sk <- list(y = y_sk, person = grid_sk$person, item = grid_sk$item, N = N_sk, J = J_sk, al = c(2, 2))
-  g_sk <- jaba.ir::jaba_graph(m_sk, dat_sk)
+  g_sk <- jaba.graph::jaba_graph(m_sk, dat_sk)
   comp_sk <- jaba.nuts:::nuts_compile_graph(g_sk, laplace = FALSE)
 
   # Verify exact marginalized mixture prior on theta + y likelihood
@@ -714,7 +714,7 @@ test_that("covariate categorical(logit = ...), nested 2-level discrete MLCA, and
     (stats::dnorm(s_sk, 0, 1, log = TRUE) + log(2))
   expect_equal(as.numeric(comp_sk$obj$fn(u_sk)), -(ll_y_sk + lp_mix_th + lp_hyp_sk + lj_sk), tolerance = 1e-10)
 
-  f_sk <- suppressWarnings(jaba.ir::fit(
+  f_sk <- suppressWarnings(jaba.graph::fit(
     g_sk,
     jaba.nuts::nuts(draws = 150L, warmup = 150L, chains = 2L, seed = 805L)
   ))
@@ -732,14 +732,14 @@ test_that("nuts() automatically aligns symmetric multi-chain LCA label switching
   grid_df <- expand.grid(person = seq_len(N), item = seq_len(J))
   y <- stats::rbinom(nrow(grid_df), 1L, p_true[cbind(grid_df$item, cls[grid_df$person])])
 
-  m <- jaba.ir::jaba_model({
+  m <- jaba.graph::jaba_model({
     w ~ dirichlet(al)
     p ~ beta(2, 2, dim = c(J, K))
     z ~ categorical(w, dim = N) |> enumerate()
     y ~ bernoulli(p = p[item, z[person]], observed = TRUE)
   })
   dat <- list(y = y, person = grid_df$person, item = grid_df$item, N = N, J = J, K = K, al = c(2, 2))
-  g <- jaba.ir::jaba_graph(m, dat)
+  g <- jaba.graph::jaba_graph(m, dat)
 
   # Force opposite-label chain starts to guarantee label switching across chains
   comp <- jaba.nuts:::nuts_compile_graph(g, laplace = FALSE)
@@ -748,12 +748,12 @@ test_that("nuts() automatically aligns symmetric multi-chain LCA label switching
   u2 <- c(comp$transforms$w$forward(c(0.55, 0.45)),
           comp$transforms$p$forward(matrix(rep(c(0.8, 0.2), each = J), J, K)))
 
-  f_raw <- suppressWarnings(jaba.ir::fit(
+  f_raw <- suppressWarnings(jaba.graph::fit(
     g,
     jaba.nuts::nuts(draws = 150L, warmup = 150L, chains = 2L, seed = 910L,
                     init = list(u1, u2), align = FALSE)
   ))
-  f_aln <- suppressWarnings(jaba.ir::fit(
+  f_aln <- suppressWarnings(jaba.graph::fit(
     g,
     jaba.nuts::nuts(draws = 150L, warmup = 150L, chains = 2L, seed = 910L,
                     init = list(u1, u2), align = TRUE)

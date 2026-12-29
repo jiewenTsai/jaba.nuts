@@ -56,28 +56,28 @@ test_that("unsupported modifiers and dynamic bounds error explicitly instead of 
   d <- list(y = c(0.2, 0.5, 0.8), N = 3L)
 
   # Dynamic uniform bounds
-  m_dyn <- jaba.ir::jaba_model({
+  m_dyn <- jaba.graph::jaba_model({
     a ~ normal(0, 1)
     b ~ uniform(a, a + 2)
     y ~ normal(b, 1, observed = TRUE)
   })
-  g_dyn <- jaba.ir::jaba_graph(m_dyn, d)
+  g_dyn <- jaba.graph::jaba_graph(m_dyn, d)
   expect_error(jaba.nuts:::nuts_compile_graph(g_dyn), "dynamic or non-static")
 
   # tie() modifier
-  m_tie <- jaba.ir::jaba_model({
+  m_tie <- jaba.graph::jaba_model({
     b ~ normal(0, 1, dim = 2) |> tie(c(1, 1))
     y ~ normal(b[1], 1, observed = TRUE)
   })
-  g_tie <- jaba.ir::jaba_graph(m_tie, d)
+  g_tie <- jaba.graph::jaba_graph(m_tie, d)
   expect_error(jaba.nuts:::nuts_compile_graph(g_tie), "tie\\(\\)")
 
   # cut() modifier
-  m_cut <- jaba.ir::jaba_model({
+  m_cut <- jaba.graph::jaba_model({
     a ~ normal(0, 1) |> cut()
     y ~ normal(a, 1, observed = TRUE)
   })
-  g_cut <- jaba.ir::jaba_graph(m_cut, d)
+  g_cut <- jaba.graph::jaba_graph(m_cut, d)
   expect_error(jaba.nuts:::nuts_compile_graph(g_cut), "cut\\(\\)")
 
   # ordered() with finite upper bound (beta)

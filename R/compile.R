@@ -241,14 +241,14 @@ nuts_find_unit_index <- function(g, z_name, ov_name, n_u, n_ov, data_norm) {
 # Compile a jaba_graph into an RTMB::MakeADFun objective and metadata bundle
 nuts_compile_graph <- function(g, laplace = FALSE, random = NULL) {
   if (!inherits(g, "jaba_graph")) {
-    stop("jaba.nuts: expected a `jaba_graph` object from jaba.ir::jaba_graph()", call. = FALSE)
+    stop("jaba.nuts: expected a `jaba_graph` object from jaba.graph::jaba_graph()", call. = FALSE)
   }
 
   data_norm <- nuts_normalize_data(g)
-  decl <- jaba.ir::ir_compile_decls(g)
+  decl <- jaba.graph::ir_compile_decls(g)
   nodes <- g$nodes
   topo <- nuts_topo_order(nodes)
-  int_vars <- jaba.ir::graph_with(g, "integrate_out")
+  int_vars <- jaba.graph::graph_with(g, "integrate_out")
 
   # Classify nodes
   determ_vars <- character(0)

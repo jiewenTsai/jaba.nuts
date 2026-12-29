@@ -1,5 +1,5 @@
-# AD-safe log-density evaluators for all jaba.ir DSL distributions
-# Uses exact canonical argument names from jaba.ir/R/dsl.R and RTMB AD overloads.
+# AD-safe log-density evaluators for all jaba.graph DSL distributions
+# Uses exact canonical argument names from jaba.graph/R/dsl.R and RTMB AD overloads.
 
 # Broadcast a 1D vector or scalar to length n (AD-safe)
 nuts_bcast <- function(v, n) {
