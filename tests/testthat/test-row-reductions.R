@@ -161,3 +161,19 @@ test_that("a fully fixed parameter does not inform its hyperparameters", {
     nuts(draws = 1000, warmup = 500, chains = 2, seed = 1))))
   expect_equal(coef(f)[["tau"]], sqrt(2 / pi), tolerance = 0.1)
 })
+
+test_that("every prior has the density of the reference", {
+  priors <- alist(
+    normal(0.5, 2), lognormal(0.3, 0.7), half_normal(2), student_t(4, 0.5, 2), exponential(1.5), gamma(2, 3), inv_gamma(2, 3),
+    beta(2, 5), uniform(-1, 2), double_exponential(0.5, 2)
+  )
+  for (p in priors) {
+    p$dim <- quote(J)
+    rows <- substitute({
+      b ~ P
+      y ~ normal(b[item], 1) |> manifest()
+    }, list(P = p))
+    d <- list(J = 3L, item = rep(1:3, 4), y = seq(-1, 1, length.out = 12))
+    expect_lt(logdens_gap(eval(call("model", rows), list(model = jaba.graph::jaba_model)), d), 1e-9, label = deparse1(p))
+  }
+})
