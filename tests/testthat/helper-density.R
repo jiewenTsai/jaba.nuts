@@ -9,6 +9,156 @@ reference <- function(g) {
   list(ir = ir_compile(tr$code, d), ordered = tr$ordered)
 }
 
+# From a free vector to values with the constraint of a variable. `info` comes from ir_var_transform()
+value_tr <- list(
+  identity = list(
+    backward = function(th, x, info) {
+      x[info$idx] <- th
+      list(x = x, jac = 0)
+    },
+    forward = function(x, info, v) as.numeric(x)[info$idx]
+  ),
+  log = list(
+    backward = function(th, x, info) {
+      x[info$idx] <- exp(th)
+      list(x = x, jac = sum(th))
+    },
+    forward = function(x, info, v) log(as.numeric(x)[info$idx])
+  ),
+  logit = list(
+    backward = function(th, x, info) {
+      x[info$idx] <- plogis(th)
+      list(x = x, jac = sum(log(plogis(th)) + log(plogis(-th))))
+    },
+    forward = function(x, info, v) {
+      p <- as.numeric(x)[info$idx]
+      if (anyNA(p) || any(p <= 0) || any(p >= 1)) {
+        stop("jaba: `", v, "` (dbeta) needs starting values strictly in (0, 1) in `inits`", call. = FALSE)
+      }
+      stats::qlogis(p)
+    }
+  ),
+  # 一般常數區間 (lower, upper) 雙射（支援單側 (lower, Inf)、(-Inf, upper)、雙側 (lower, upper) 與無界）
+  bounds = list(
+    backward = function(th, x, info) {
+      sup <- info$support %||% c(-Inf, Inf)
+      x[info$idx] <- ir_from_free(th, sup)
+      list(x = x, jac = sum(ir_log_jacobian(th, sup)))
+    },
+    forward = function(x, info, v) {
+      sup <- info$support %||% c(-Inf, Inf)
+      vals <- as.numeric(x)[info$idx]
+      if (anyNA(vals) || any(vals <= sup[1L]) || any(vals >= sup[2L])) {
+        stop(sprintf("jaba: `%s` needs starting values strictly inside (%s, %s)", v, sup[1L], sup[2L]), call. = FALSE)
+      }
+      ir_to_free(vals, sup)
+    }
+  ),
+  # ddirch 的參數（fixed 裡的機率向量）：每個節點 K 個元素只有 K - 1 個自由度。
+  # 逐元素估計時總和不受限制，dcat 又會自己正規化，估計值因此不在單純形上（實測總和 0.84）。
+  # 改用加法對數比 p = (exp(th), 1) / sum：K - 1 個參數，Jacobian 是 sum(log p)
+  simplex = list(
+    backward = function(th, x, info) {
+      off <- 0
+      jac <- 0
+      for (pos in info$blocks) {
+        n_th <- length(pos) - 1
+        e <- c(exp(th[off + seq_len(n_th)]), 1)
+        s <- e / sum(e)
+        jac <- jac + sum(log(s))
+        x[pos] <- s
+        off <- off + n_th
+      }
+      list(x = x, jac = jac)
+    },
+    forward = function(x, info, v) {
+      unlist(lapply(info$blocks, \(pos) {
+        p <- as.numeric(x)[pos]
+        if (anyNA(p) || any(p <= 0)) {
+          stop("jaba: `", v, "` (ddirch) needs positive starting values in `inits`", call. = FALSE)
+        }
+        log(p[-length(p)] / p[length(p)])
+      }))
+    }
+  ),
+  # 嚴格遞增有序向量（GRM / 有序 SEM 切點，或 positive = TRUE 時嚴格正且遞增 0 < x_1 < ... < x_m）：
+  # 一般 ordered：x_1 = th_1, x_k = x_{k-1} + exp(th_k) (k = 2..m)，Jacobian = sum_{k=2}^m th_k
+  # 正值 ordered（positive = TRUE）：x_1 = exp(th_1), x_k = x_{k-1} + exp(th_k)，Jacobian = sum_{k=1}^m th_k
+  ordered = list(
+    backward = function(th, x, info) {
+      off <- 0L
+      jac <- 0
+      is_pos <- isTRUE(info$positive)
+      lo <- if (!is.null(info$lower) && is.finite(info$lower)) info$lower else if (is_pos) 0 else -Inf
+      for (pos in info$blocks) {
+        m <- length(pos)
+        th_b <- th[off + seq_len(m)]
+        if (is.finite(lo)) {
+          cur <- lo + exp(th_b[1L])
+          jac <- jac + th_b[1L]
+        } else {
+          cur <- th_b[1L]
+        }
+        x[pos[1L]] <- cur
+        if (m > 1L) {
+          for (k in 2L:m) {
+            tk <- th_b[k]
+            cur <- cur + exp(tk)
+            x[pos[k]] <- cur
+            jac <- jac + tk
+          }
+        }
+        off <- off + m
+      }
+      list(x = x, jac = jac)
+    },
+    forward = function(x, info, v) {
+      is_pos <- isTRUE(info$positive)
+      lo <- if (!is.null(info$lower) && is.finite(info$lower)) info$lower else if (is_pos) 0 else -Inf
+      unlist(lapply(info$blocks, \(pos) {
+        vals <- as.numeric(x)[pos]
+        if (anyNA(vals) || (length(vals) > 1L && any(diff(vals) <= 0))) {
+          stop("jaba: `", v, "` (ordered) needs strictly ascending starting values in `inits`", call. = FALSE)
+        }
+        if (is.finite(lo) && any(vals <= lo)) {
+          stop("jaba: `", v, "` (bounded ordered) needs starting values strictly above ", lo, " in `inits`", call. = FALSE)
+        }
+        first_v <- if (is.finite(lo)) log(vals[1L] - lo) else vals[1L]
+        if (length(vals) == 1L) first_v else c(first_v, log(diff(vals)))
+      }))
+    }
+  ),
+  # 正定矩陣（dwish、dinvwish）：log-Cholesky。每個 p × p 節點 p(p + 1)/2 個參數，M = L Lᵀ，
+  # L 下三角、對角在 log 尺度。Jacobian：p log 2 + Σ_i (p − i + 2) log L_ii，和 Stan 的共變異矩陣轉換相同
+  pd = list(
+    backward = function(th, x, info) {
+      off <- 0
+      jac <- 0
+      for (bi in info$blocks) {
+        n_th <- length(bi$lt)
+        lt <- th[off + seq_len(n_th)]
+        log_diag <- lt[bi$dg]
+        jac <- jac + bi$p * log(2) + sum((bi$p - seq_len(bi$p) + 2) * log_diag)
+        lt[bi$dg] <- exp(log_diag)
+        low <- matrix(0, bi$p, bi$p)
+        low[bi$lt] <- lt
+        x[bi$pos] <- as.vector(low %*% t(low))
+        off <- off + n_th
+      }
+      list(x = x, jac = jac)
+    },
+    forward = function(x, info, v) {
+      unlist(lapply(info$blocks, \(bi) {
+        mat <- matrix(as.numeric(x)[bi$pos], bi$p, bi$p)
+        low <- t(chol(mat))
+        out <- low[bi$lt]
+        out[bi$dg] <- log(out[bi$dg])
+        out
+      }))
+    }
+  )
+)
+
 # Random values of all continuous unknowns, inside their ranges
 random_point <- function(ref) {
   ir <- ref$ir
