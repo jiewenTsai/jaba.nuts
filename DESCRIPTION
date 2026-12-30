@@ -1,26 +1,27 @@
 Package: jaba.nuts
-Title: RTMB and tmbstan HMC/NUTS Backend for 'jaba' Graphs
-Version: 0.1.0
+Title: Stan Programs and NUTS Sampling for 'jaba' Graphs
+Version: 0.2.0
 Authors@R: person("Jie-Wen", "Tsai", email = "tsai.jiewen@gmail.com", role = c("aut", "cre", "cph"))
-Description: Compiles 'jaba.graph' probabilistic graphs directly into
-    'RTMB::MakeADFun()' objectives and samples posteriors with Stan's
-    No-U-Turn Sampler via 'tmbstan'. Supports joint HMC/NUTS over all
-    continuous unknowns, RTMB sparse Laplace marginalization over random
-    effects, exact discrete marginalization, and general continuous and
-    discrete distributions.
+Description: Writes a 'jaba.graph' probabilistic graph as a readable 'Stan'
+    program and samples its posterior with the No-U-Turn sampler of 'CmdStan',
+    through 'cmdstanr'. Discrete unknowns are summed out exactly, and
+    condition_out() gives the conditional likelihood of Rasch and partial
+    credit models. The density of every program equals the reference density
+    of 'jaba.graph', with all constants.
 Depends:
     R (>= 4.4.0)
 Imports:
+    cmdstanr (>= 0.8.0),
     jaba.graph (>= 0.8.1),
-    Matrix,
-    rstan,
-    RTMB,
+    parallel,
+    posterior,
     stats,
-    tmbstan,
+    tools,
     utils
 Suggests:
-    posterior,
     testthat (>= 3.0.0)
+Additional_repositories: https://stan-dev.r-universe.dev
+SystemRequirements: CmdStan (>= 2.33)
 License: GPL (>= 3)
 URL: https://github.com/jiewenTsai/jaba.nuts
 BugReports: https://github.com/jiewenTsai/jaba.nuts/issues
