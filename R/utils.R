@@ -2,8 +2,11 @@
 
 `%||%` <- function(a, b) if (is.null(a)) b else a
 
+# Distributions with arguments that have an axis of their own
+nuts_array_dists <- c("multi_normal", "dirichlet", "lkj_corr", "wishart", "inv_wishart", "ar1", "random_walk", "markov",
+                      "categorical", "cat", "ordered_logistic", "ordered_probit", "partial_credit")
+
 # Discrete DSL distribution names (avoid calling jaba.graph::ir_discrete_dists as a function)
-nuts_array_dists <- c("multi_normal", "dirichlet", "lkj_corr", "wishart", "inv_wishart", "ar1", "random_walk")
 nuts_discrete_dists <- c(
   "categorical", "cat", "bernoulli", "bern", "markov",
   "binomial", "poisson", "negative_binomial", "neg_binomial",
@@ -293,23 +296,51 @@ nuts_rewrite_rows <- function(e, env, in_red = FALSE) {
   if (fn == "mean") call("/", out, length(terms)) else out
 }
 
-# One value per row or column of an array parameter (graph rewrite): `s` in normal(0, s, dim = c(P, K)) is indexed by the
-# axis it belongs to, found by the name of the axis or else by its length. `axes` holds the axis names of the variables.
-nuts_align_axes <- function(e, env, v, dims, axes) {
-  if (is.name(e)) {
-    nm <- as.character(e)
-    n <- nuts_shape(e, env)
-    if (length(n) > 1L || n < 2L) return(e)
-    ax <- if (is.null(axes[[nm]]) || is.null(axes[[v]])) which(dims == n) else match(axes[[nm]], axes[[v]])
-    if (length(ax) > 1L) {
-      stop(sprintf("jaba.nuts: `%s` has length %d, which fits several axes of `%s` (%s); index it or name the axes", nm, n, v,
-                   paste(dims, collapse = " x ")), call. = FALSE)
-    }
-    return(if (length(ax) == 0L || is.na(ax)) e else call("[", e, as.vector(slice.index(array(0L, dims), ax))))
+# Does this call work element by element? So does a user's function whose body has only such calls, on its arguments alone
+nuts_is_elementwise <- function(e, env) {
+  fn <- nuts_call_name(e)
+  f <- nuts_user_fun(fn, env)
+  if (is.null(f)) return(fn %in% nuts_elementwise)
+  all_calls <- function(b) {
+    !is.call(b) || (nuts_call_name(b) %in% c("{", "<-", "=", "return") || nuts_is_elementwise(b, environment(f))) &&
+      all(vapply(as.list(b)[-1L], all_calls, NA))
   }
-  if (!is.call(e) || nuts_call_name(e) %in% c("[", "%*%", "Reduce", nuts_reducers)) return(e)
-  for (j in seq_along(e)[-1L]) if (!nuts_is_empty(e[[j]])) e[[j]] <- nuts_align_axes(e[[j]], env, v, dims, axes)
-  e
+  outside <- lapply(setdiff(all.vars(body(f)), names(formals(f))), get0, envir = environment(f))
+  all_calls(body(f)) && all(lengths(outside) <= 1L) && !any(vapply(formals(f), is.call, NA))
+}
+
+# One value per row or column of an array (graph rewrite): `s` in normal(0, s, dim = c(P, K)) is indexed by the axis it belongs
+# to, found by the name of the axis or else by its length. An elementwise function is aligned inside, any other call as a whole.
+# `axes` holds the axis names of the variables.
+nuts_align_axes <- function(e, env, v, dims, axes) {
+  if (nuts_is_elementwise(e, env)) {
+    for (j in seq_along(e)[-1L]) e[[j]] <- nuts_align_axes(e[[j]], env, v, dims, axes)
+    return(e)
+  }
+  if (!is.name(e) && !is.call(e)) return(e)
+  d <- nuts_shape(e, env)
+  if (prod(d) == 1) return(e)
+  from <- if (is.name(e)) axes[[as.character(e)]]
+  if (length(from) == length(d) && !is.null(axes[[v]])) {
+    at <- match(from, axes[[v]])
+  } else {
+    if (identical(d, dims)) return(e)
+    d <- d[d != 1L]
+    at <- if (length(d) == 1L) which(dims == d) else if (identical(d, dims[seq_along(d)])) seq_along(d)
+  }
+  if (length(at) == 0L && identical(d, as.integer(prod(dims)))) return(e)
+  if (length(at) != length(d) || !identical(dims[at], d)) {
+    stop(sprintf("jaba.nuts: `%s` has size %s, which fits %s of `%s` (%s); index it or name the axes", deparse1(e),
+                 paste(d, collapse = " x "), if (length(at) > length(d)) "several axes" else "no axis", v,
+                 paste(dims, collapse = " x ")), call. = FALSE)
+  }
+  call("[", e, as.vector(slice.index(array(0L, dims), at)))
+}
+
+# The names and the calls that are not elementwise in an expression, with their sizes: list(b = 3L, `X %*% w` = c(6L, 1L))
+nuts_part_sizes <- function(e, env) {
+  if (nuts_is_elementwise(e, env)) return(unlist(lapply(unname(as.list(e)[-1L]), nuts_part_sizes, env = env), recursive = FALSE))
+  if (is.name(e) || is.call(e)) stats::setNames(list(nuts_shape(e, env)), deparse1(e))
 }
 
 # The elements 1..K of one argument of a row reduction, each an expression with one value per row
@@ -523,7 +554,8 @@ nuts_make_eval_env <- function(data, model_env = NULL) {
       w <- as.numeric(test)
       return(w * yes + (1 - w) * no)
     }
-    base::ifelse(test, yes, no)
+    # As long as the longest argument, as on the tape
+    base::ifelse(if (length(test) == 1L) rep(test, max(length(yes), length(no))) else test, yes, no)
   }, envir = env)
 
   # User-registered custom elementwise functions

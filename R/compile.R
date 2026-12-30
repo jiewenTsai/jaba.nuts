@@ -47,7 +47,7 @@ nuts_subset_obs <- function(val, obs_ok, n_all) {
   if (!is.null(d) && length(d) == 2L && d[1L] == n_all) {
     return(val[obs_ok, , drop = FALSE])
   }
-  if (is.null(d) && length(val) == n_all) {
+  if (length(val) == n_all) {
     return(val[obs_ok])
   }
   val
@@ -64,94 +64,21 @@ nuts_eval_dim_expr <- function(dim_expr, g, static_env) {
   NULL
 }
 
-# Extract symbol names read one element at a time: outside `[...]` and outside the totals sum(v), mean(v), ...
-nuts_bare_vars <- function(expr) {
-  out <- character(0)
-  walk <- function(e) {
-    if (is.name(e)) {
-      nm <- as.character(e)
-      if (nzchar(nm)) out <<- c(out, nm)
-      return(invisible(NULL))
-    }
-    if (!is.call(e)) return(invisible(NULL))
-    fn <- e[[1L]]
-    if (is.name(fn) && as.character(fn) %in% c("[", nuts_reducers)) {
-      return(invisible(NULL))
-    }
-    args <- as.list(e)[-1L]
-    for (a in args) {
-      if (!missing(a)) walk(a)
-    }
+# Write a categorical p = / logit = as one vector of K values for all n_u units, or as an n_u x K matrix when a part of it
+# has one value per unit
+nuts_cat_layout <- function(expr, env, v, n_u) {
+  parts <- lapply(nuts_part_sizes(expr, env), function(d) d[d != 1L])
+  parts <- parts[lengths(parts) > 0L & !duplicated(names(parts))]
+  by_unit <- vapply(parts, function(d) length(d) > 1L || d == n_u, NA)
+  K <- unique(vapply(parts[!by_unit | lengths(parts) > 1L], function(d) utils::tail(d, 1L), 1L))
+  if (!any(by_unit) && length(K) == 1L || length(K) == 0L && length(parts) == 1L) return(expr)
+  if (length(K) != 1L) {
+    stop(sprintf("jaba.nuts: cannot tell the categories of `%s` from its %d units in `%s` (%s)", v, n_u, deparse1(expr),
+                 if (length(parts) == 0L) "a single number" else
+                   paste0("`", names(parts), "` has size ", vapply(parts, paste, "", collapse = " x "), collapse = ", ")),
+         call. = FALSE)
   }
-  walk(expr)
-  unique(out)
-}
-
-# Replace the totals sum(v), mean(v), ... by their values, so that they stay totals when v is read one column at a time
-nuts_fold_totals <- function(e, env) {
-  fn <- nuts_call_name(e)
-  if (fn %in% nuts_reducers) return(eval(e, envir = env))
-  if (is.call(e) && fn != "[") for (j in seq_along(e)[-1L]) e[[j]] <- nuts_fold_totals(e[[j]], env)
-  e
-}
-
-# Analyze whether an expression needs column-wise broadcasting against a (n_u, K) layout; `env` as in nuts_shape()
-nuts_analyze_col_broadcast <- function(expr, env, n_u, K_known = NULL) {
-  dims <- lapply(stats::setNames(nm = nuts_bare_vars(expr)), function(v) nuts_shape(as.name(v), env))
-  len <- vapply(dims[lengths(dims) == 1L], identity, 1L)
-  mats <- function(K) names(Filter(function(d) identical(d, c(n_u, K)), dims))
-
-  if (!is.null(K_known)) {
-    col_vars <- names(len)[len == K_known & len != n_u]
-    mat_vars <- mats(K_known)
-    return(list(K = as.integer(K_known), col_vars = col_vars, mat_vars = mat_vars,
-                use_broadcast = (length(col_vars) > 0L || length(mat_vars) > 0L)))
-  }
-
-  # Unknown K (e.g., 1D categorical p = / logit =): vectors along the categories, if one column of them gives one value per unit
-  col_vars <- names(len)[len > 1L & len != n_u]
-  if (is.call(expr) && length(col_vars) > 0L && length(unique(len[col_vars])) == 1L) {
-    K_c <- len[[col_vars[1L]]]
-    mat_vars <- mats(K_c)
-    e1 <- new.env(parent = env)
-    for (cv in col_vars) assign(cv, nuts_unknown(1L), envir = e1)
-    for (mv in mat_vars) assign(mv, nuts_unknown(n_u), envir = e1)
-    if (prod(nuts_shape(expr, e1)) %in% c(1L, n_u)) {
-      return(list(K = K_c, col_vars = col_vars, mat_vars = mat_vars, use_broadcast = TRUE))
-    }
-  }
-
-  # 1D simplex vectors, matrix slices like wl[h[school], ], cbind, etc.: the last axis runs over the categories
-  list(K = utils::tail(nuts_shape(expr, env), 1L), col_vars = character(0), mat_vars = character(0), use_broadcast = FALSE)
-}
-
-# Evaluate a column-broadcast expression for a single column k in 1..K (AD-safe)
-nuts_eval_col_arg <- function(expr, env, k, col_vars, mat_vars) {
-  if (length(col_vars) > 0L || length(mat_vars) > 0L) {
-    expr <- nuts_fold_totals(expr, env)
-    e_k <- new.env(parent = env)
-    for (cv in col_vars) assign(cv, get(cv, envir = env, inherits = TRUE)[k], envir = e_k)
-    for (mv in mat_vars) assign(mv, get(mv, envir = env, inherits = TRUE)[, k], envir = e_k)
-    return(eval(expr, envir = e_k))
-  }
-  val <- eval(expr, envir = env)
-  d <- dim(val)
-  if (!is.null(d) && length(d) == 2L) return(val[, k])
-  val
-}
-
-# Evaluate a categorical p=/logit= expression, applying column broadcasting if needed (AD-safe)
-nuts_eval_cat_arg <- function(expr, env, n_u, bc_info) {
-  c <- RTMB::ADoverload("c")
-  if (!isTRUE(bc_info$use_broadcast)) {
-    return(eval(expr, envir = env))
-  }
-  K_c <- bc_info$K
-  cols <- lapply(seq_len(K_c), function(k) {
-    nuts_bcast(nuts_eval_col_arg(expr, env, k, bc_info$col_vars, bc_info$mat_vars), n_u)
-  })
-  all_v <- do.call(c, cols)
-  if (inherits(all_v, "advector")) RTMB::matrix(all_v, n_u, K_c) else matrix(all_v, n_u, K_c)
+  call("matrix", nuts_align_axes(expr, env, v, c(n_u, K), list()), n_u, K)
 }
 
 # Find nodes whose value or log-density directly depends on discrete latent `source_var`.
@@ -289,6 +216,17 @@ nuts_compile_graph <- function(g, laplace = FALSE, random = NULL) {
   rewrite <- function(e) nuts_rewrite_rows(e, shape_env)
   bounds <- c("lower_expr", "upper_expr")
   axes <- list()
+  align <- function(v) {
+    dims <- node_dims[[v]]
+    if (nodes[[v]]$dist %in% c("categorical", "cat") && length(dims) == 1L) {
+      p <- if (is.null(nodes[[v]]$args$p)) "logit" else "p"
+      nodes[[v]]$args[[p]] <<- nuts_cat_layout(nodes[[v]]$args[[p]], shape_env, v, dims)
+    }
+    if (length(dims) < 2L || nodes[[v]]$dist %in% nuts_array_dists) return(invisible())
+    by_axis <- function(e) nuts_align_axes(e, shape_env, v, dims, axes)
+    nodes[[v]]$args <<- lapply(nodes[[v]]$args, by_axis)
+    node_peeled[[v]][bounds] <<- lapply(node_peeled[[v]][bounds], by_axis)
+  }
 
   for (v in topo) {
     nd <- nodes[[v]]
@@ -306,6 +244,11 @@ nuts_compile_graph <- function(g, laplace = FALSE, random = NULL) {
       nodes[[v]] <- nd
     }
     node_peeled[[v]] <- peeled
+    if (!is.null(nd$dim_expr)) {
+      ax <- eval(nd$dim_expr, envir = static_env)
+      ax <- names(ax) %||% if (is.character(ax)) ax
+      if (all(nzchar(ax))) axes[[v]] <- ax
+    }
     if (!is.null(peeled)) {
       if (!is.null(peeled$tie)) {
         stop(sprintf("jaba.nuts: tie() modifier on `%s` is not supported", v), call. = FALSE)
@@ -318,6 +261,7 @@ nuts_compile_graph <- function(g, laplace = FALSE, random = NULL) {
     if (v %in% obs_vars) {
       val <- data_norm[[v]]
       node_dims[[v]] <- as.integer(dim(val) %||% length(val))
+      align(v)
       next
     }
     if (v %in% determ_vars) {
@@ -330,6 +274,7 @@ nuts_compile_graph <- function(g, laplace = FALSE, random = NULL) {
       if (is.null(dm) || anyNA(dm)) dm <- nuts_eval_dim_expr(nd$dim_expr, g, static_env) %||% 1L
       node_dims[[v]] <- as.integer(dm)
       assign(v, nuts_unknown(dm), envir = shape_env)
+      align(v)
       next
     }
 
@@ -366,14 +311,9 @@ nuts_compile_graph <- function(g, laplace = FALSE, random = NULL) {
     }
     node_dims[[v]] <- dims
     assign(v, nuts_unknown(dims), envir = shape_env)
-    axes[[v]] <- if (!is.null(nd$dim_expr)) names(eval(nd$dim_expr, envir = static_env))
-    if (length(dims) > 1L && !dist %in% nuts_array_dists) {
-      align <- function(e) nuts_align_axes(e, shape_env, v, dims, axes)
-      nd$args <- lapply(nd$args, align)
-      peeled[bounds] <- lapply(peeled[bounds], align)
-      nodes[[v]] <- nd
-      node_peeled[[v]] <- peeled
-    }
+    align(v)
+    nd <- nodes[[v]]
+    peeled <- node_peeled[[v]]
 
     # Bounds (uniform parameters vs truncation lower/upper)
     lo_expr <- if (identical(dist, "uniform")) nd$args$lower else peeled$lower_expr
@@ -501,17 +441,14 @@ nuts_compile_graph <- function(g, laplace = FALSE, random = NULL) {
                          z, K_cols, K_cols), call. = FALSE)
           }
           state_mat <- as.matrix(expand.grid(rep(list(c(0L, 1L)), K_cols), KEEP.OUT.ATTRS = FALSE))
-          arg_bc <- lapply(nd_z$args, function(ae) {
-            nuts_analyze_col_broadcast(ae, shape_env, n_u = n_u, K_known = K_cols)
-          })
           return(list(
             name = z, dist = nd_z$dist, n_u = n_u, is_2d = TRUE, K_cols = K_cols,
-            n_states = nrow(state_mat), state_mat = state_mat, arg_bc = arg_bc
+            n_states = nrow(state_mat), state_mat = state_mat
           ))
         }
         return(list(
           name = z, dist = nd_z$dist, n_u = n_u, is_2d = FALSE, K_cols = 1L,
-          n_states = 2L, states = c(0L, 1L), arg_bc = NULL
+          n_states = 2L, states = c(0L, 1L)
         ))
       }
 
@@ -520,18 +457,14 @@ nuts_compile_graph <- function(g, laplace = FALSE, random = NULL) {
           stop(sprintf("jaba.nuts: 2D categorical discrete latent `%s` is not supported", z),
                call. = FALSE)
         }
-        arg_nm <- if (!is.null(nd_z$args$p)) "p" else "logit"
-        prob_e <- nd_z$args[[arg_nm]]
-        bc_info <- nuts_analyze_col_broadcast(prob_e, shape_env, n_u = n_u, K_known = NULL)
-        K_c <- bc_info$K
-        if (is.null(K_c) || is.na(K_c) || K_c < 2L) {
+        K_c <- utils::tail(nuts_shape(nd_z$args$p %||% nd_z$args$logit, shape_env), 1L)
+        if (K_c < 2L) {
           stop(sprintf("jaba.nuts: could not determine number of categories for discrete latent `%s`", z),
                call. = FALSE)
         }
         return(list(
           name = z, dist = nd_z$dist, n_u = n_u, is_2d = FALSE, K_cols = 1L,
-          n_states = as.integer(K_c), states = seq_len(as.integer(K_c)),
-          cat_arg_nm = arg_nm, cat_bc = bc_info
+          n_states = K_c, states = seq_len(K_c)
         ))
       }
 
@@ -786,26 +719,12 @@ nuts_compile_graph <- function(g, laplace = FALSE, random = NULL) {
     if (isTRUE(zi$is_2d)) {
       a_s <- zi$state_mat[state_idx, ]
       assign(z, matrix(rep(a_s, each = n_u), nrow = n_u, ncol = zi$K_cols), envir = env)
-      lp_acc <- RTMB::AD(rep(0, n_u))
-      for (k in seq_len(zi$K_cols)) {
-        args_k <- stats::setNames(lapply(names(nd_z$args), function(anm) {
-          bc <- zi$arg_bc[[anm]]
-          nuts_eval_col_arg(nd_z$args[[anm]], env, k, bc$col_vars, bc$mat_vars)
-        }), names(nd_z$args))
-        lp_k <- nuts_eval_lpdf(nd_z$dist, rep.int(a_s[k], n_u), args_k)
-        lp_acc <- lp_acc + nuts_bcast(lp_k, n_u)
-      }
-      return(lp_acc)
+      lp <- nuts_eval_lpdf(nd_z$dist, rep(a_s, each = n_u), lapply(nd_z$args, eval, envir = env))
+      return(Reduce(`+`, lapply(seq_len(zi$K_cols), function(k) lp[(k - 1L) * n_u + seq_len(n_u)])))
     }
     val_z <- rep.int(zi$states[state_idx], n_u)
     assign(z, val_z, envir = env)
-    if (nd_z$dist %in% c("categorical", "cat")) {
-      anm <- zi$cat_arg_nm
-      args_z <- stats::setNames(list(nuts_eval_cat_arg(nd_z$args[[anm]], env, n_u, zi$cat_bc)), anm)
-    } else {
-      args_z <- lapply(nd_z$args, function(e) eval(e, envir = env))
-    }
-    lp_z <- nuts_eval_lpdf(nd_z$dist, val_z, args_z)
+    lp_z <- nuts_eval_lpdf(nd_z$dist, val_z, lapply(nd_z$args, eval, envir = env))
     nuts_bcast(lp_z, n_u)
   }
 

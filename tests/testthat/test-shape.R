@@ -83,14 +83,20 @@ test_that("the number of categories does not depend on the number of units or on
   for (form in forms) for (n in 3:4) {
     d <- list(N = n, flag = 1, person = rep_len(seq_len(n), 8), y = seq(-1, 1, length.out = 8))
     for (arg in list(quote(p), form[[1L]][[3L]])) {
-      cp <- compile(eval(bquote(jaba.graph::jaba_model({
+      model <- eval(bquote(jaba.graph::jaba_model({
         b ~ normal(0, 1, dim = 3)
         e ~ normal(0, 1, dim = 3)
         mu ~ normal(0, 1, dim = 3)
         .(form[[1L]])
         z ~ categorical(logit = .(arg), dim = N)
         y ~ normal(mu[z[person]] + 0 * p[1], 1, observed = TRUE)
-      }))), d, "z")
+      })))
+      # `b` and `e` could also be one value per unit
+      if (n == 3L && is.call(arg)) {
+        expect_error(compile(model, d, "z"), "cannot tell the categories")
+        next
+      }
+      cp <- compile(model, d, "z")
       set.seed(n)
       u <- rnorm(9)
       lw <- log_softmax(form[[2L]](u[1:3], u[4:6]))
