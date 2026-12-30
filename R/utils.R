@@ -101,11 +101,165 @@ nuts_topo_order <- function(nodes) {
 
 # Row reductions (graph rewrite). A statement is computed row by row, so a reduction that reads a value of the row
 # (an index with one value per row) is one value per row: sum(X[row, ] * b) -> Reduce(`+`, list(X[row, 1] * b[1], ...)).
-# Any other reduction is the total of a whole vector and stays. `env` holds every node and data column in its shape.
+# Any other reduction is the total of a whole vector and stays. `env` is described at nuts_shape().
 nuts_reducers <- c("sum", "inprod", "mean", "prod", "max", "min")
 
 nuts_call_name <- function(e) if (is.call(e) && is.name(e[[1L]])) as.character(e[[1L]]) else ""
 nuts_is_empty <- function(e) identical(e, quote(expr = ))
+
+# The shape of an expression, read from its form. `env` holds the data as they are, and every unknown as nuts_unknown(dims):
+# only its size. An expression of data is evaluated; the rules below say what each function makes of the sizes of its arguments.
+nuts_unknown <- function(dims) structure(list(dims = as.integer(dims)), class = "nuts_unknown")
+nuts_dims <- function(x) if (inherits(x, "nuts_unknown")) x$dims else as.integer(dim(x) %||% length(x))
+nuts_shape <- function(e, env) nuts_dims(nuts_value_or_size(e, env))
+
+# Functions that work element by element: the result has the size of the longest argument
+nuts_elementwise <- c(
+  "(", "+", "-", "*", "/", "^", "%%", "%/%", "==", "!=", "<", "<=", ">", ">=", "&", "|", "!", "ifelse", "pmin", "pmax", "pow",
+  "abs", "sign", "sqrt", "exp", "expm1", "log", "log1p", "log2", "log10", "floor", "ceiling", "trunc", "round", "signif",
+  "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "gamma", "lgamma", "digamma",
+  "trigamma", "plogis", "ilogit", "expit", "inv_logit", "qlogis", "logit", "pnorm", "phi", "Phi", "iprobit", "qnorm", "probit",
+  "icloglog", "cloglog", "logspace_add", "logspace_sub"
+)
+
+# The value of an expression of data, or the size of any other
+nuts_value_or_size <- function(e, env) {
+  is_open <- function(x) inherits(x, c("nuts_unknown", "error"))
+  if (is.name(e)) {
+    x <- get(as.character(e), envir = env)
+    if (inherits(x, "error")) stop(x)
+    return(x)
+  }
+  if (!any(vapply(all.vars(e), function(v) is_open(get0(v, envir = env)), NA))) return(eval(e, envir = env))
+
+  fn <- nuts_call_name(e)
+  args <- as.list(e)[-1L]
+  size <- function(k) nuts_shape(args[[k]], env)
+  sizes <- function(a = args) lapply(unname(a), nuts_shape, env = env)
+  value <- function(a) {
+    x <- if (!is.null(a)) nuts_value_or_size(a, env)
+    if (is_open(x)) nuts_no_rule(e)
+    x
+  }
+  f <- nuts_user_fun(fn, env)
+  if (!is.null(f)) return(nuts_user_size(f, e, env))
+  if (fn %in% nuts_elementwise) return(nuts_unknown(nuts_recycle(sizes())))
+  if (fn %in% c(nuts_reducers, "length", "nrow", "ncol", "logdet")) return(nuts_unknown(1L))
+  dims <- switch(fn,
+    `[` = nuts_index_size(e, env),
+    `%*%` = {
+      a <- size(1L)
+      b <- size(2L)
+      if (length(a) == 1L) a <- if (a == b[1L]) c(1L, a) else c(a, 1L)
+      if (length(b) == 1L) b <- if (b == a[2L]) c(b, 1L) else c(1L, b)
+      c(a[1L], b[2L])
+    },
+    t = if (length(size(1L)) == 1L) c(1L, size(1L)) else rev(size(1L)),
+    rowSums = , rowMeans = size(1L)[1L],
+    colSums = , colMeans = size(1L)[-1L],
+    c = sum(vapply(sizes(), prod, 1)),
+    cbind = nuts_bind_size(sizes()),
+    rbind = rev(nuts_bind_size(lapply(sizes(), rev))),
+    # The other arguments are data: they say how often and in what order the n elements are repeated
+    rep = , rep_len = , rep.int = length(do.call(fn, c(list(seq_len(prod(size(1L)))), lapply(args[-1L], value)))),
+    matrix = {
+      m <- match.call(base::matrix, e)
+      n <- if (is.null(m$data)) 1L else prod(nuts_shape(m$data, env))
+      nr <- value(m$nrow)
+      nc <- value(m$ncol)
+      c(nr %||% ceiling(n / (nc %||% 1L)), nc %||% ceiling(n / (nr %||% n)))
+    },
+    array = value(match.call(base::array, e)$dim),
+    diag = if (length(size(1L)) == 2L) min(size(1L)) else if (size(1L) > 1L) rep(size(1L), 2L),
+    inverse = , solve = if (length(args) == 1L) size(1L),
+    as.vector = , as.numeric = , rev = , cumsum = , cumprod = prod(size(1L)),
+    # Written by nuts_rewrite_rows(): one value per row from a list of values per row
+    Reduce = if (nuts_call_name(args[[2L]]) == "list") nuts_recycle(sizes(as.list(args[[2L]])[-1L])),
+    `{` = {
+      for (s in args[-length(args)]) {
+        if (!nuts_call_name(s) %in% c("<-", "=") || !is.name(s[[2L]])) nuts_no_rule(s)
+        nuts_bind(as.character(s[[2L]]), s[[3L]], env)
+      }
+      return(nuts_value_or_size(args[[length(args)]], env))
+    },
+    return = return(nuts_value_or_size(args[[1L]], env))
+  )
+  if (is.null(dims)) nuts_no_rule(e)
+  nuts_unknown(dims)
+}
+
+nuts_no_rule <- function(e) {
+  stop(sprintf("jaba.nuts: the size of `%s` cannot be read from its form: no rule for `%s` with these unknowns", deparse1(e),
+               deparse1(e[[1L]])), call. = FALSE)
+}
+
+# Give a name its value or size. Not every size is needed: one that cannot be read stops where something asks for it
+nuts_bind <- function(name, e, env, from = env) {
+  assign(name, tryCatch(nuts_value_or_size(e, from), error = identity), envir = env)
+}
+
+nuts_recycle <- function(sizes) {
+  n <- vapply(sizes, prod, 1)
+  a <- which(lengths(sizes) > 1L & n >= max(n))
+  if (length(a) > 0L) sizes[[a[1L]]] else if (any(n == 0)) 0L else max(n)
+}
+
+nuts_bind_size <- function(sizes) {
+  is_mat <- lengths(sizes) == 2L
+  rows <- vapply(if (any(is_mat)) sizes[is_mat] else sizes, `[`, 1L, 1L)
+  c(max(rows), sum(vapply(sizes[is_mat], `[`, 1L, 2L)) + sum(!is_mat))
+}
+
+# x[i, j]: one length per axis, or one value per row when nuts_ad_bracket() reads the indices in pairs
+nuts_index_size <- function(e, env) {
+  d <- nuts_shape(e[[2L]], env)
+  ix <- as.list(e)[-(1:2)]
+  drop <- !isFALSE(ix[["drop"]])
+  paired <- is.null(ix[["drop"]]) && !is.primitive(get("[", envir = env, mode = "function"))
+  ix <- ix[names(ix) %||% "" != "drop"]
+  if (length(ix) == 1L && nuts_is_empty(ix[[1L]])) return(d)
+  open <- vapply(ix, nuts_is_empty, NA)
+  at <- lapply(seq_along(ix), function(k) if (!open[k]) nuts_value_or_size(ix[[k]], env))
+  # b[z == 1] and b[-z]: how many elements are left depends on the value of the unknown
+  picks <- vapply(ix, function(i) nuts_call_name(i) %in% c("==", "!=", "<", "<=", ">", ">=", "!", "&", "|") ||
+                    nuts_call_name(i) == "-" && length(i) == 2L, NA)
+  if (any(picks & vapply(at, inherits, NA, "nuts_unknown"))) nuts_no_rule(e)
+  if (length(ix) == 1L) {
+    if (length(d) > 1L && identical(nuts_dims(at[[1L]])[2L], length(d))) return(nuts_dims(at[[1L]])[1L])
+    d <- prod(d)
+  }
+  if (length(ix) != length(d)) {
+    stop(sprintf("jaba.nuts: `%s` has %d axes and %d indices", deparse1(e), length(d), length(ix)), call. = FALSE)
+  }
+  n <- vapply(at, function(i) prod(nuts_dims(i)), 1)
+  paired <- paired && !any(open) && !any(vapply(ix, nuts_call_name, "") == ":")
+  if (paired && sum(n > 1) > 1L && all(n %in% c(1, max(n)))) return(max(n))
+  for (k in seq_along(ix)) {
+    if (open[k]) n[k] <- d[k] else if (is.numeric(at[[k]]) || is.logical(at[[k]])) n[k] <- length(seq_len(d[k])[at[[k]]])
+  }
+  if (drop) n <- n[n != 1]
+  if (length(n) > 1L) n else prod(n)
+}
+
+# A function the user wrote or registered, not one of R's or ours
+nuts_user_fun <- function(fn, env) {
+  f <- if (nzchar(fn)) get0(fn, envir = env, mode = "function")
+  if (is.function(f) && !is.primitive(f) &&
+      !environmentName(topenv(environment(f))) %in% c("base", "stats", "RTMB", "jaba.nuts")) f
+}
+
+# The shape of a call of the user's function is read from its body, with the arguments under their names
+nuts_user_size <- function(f, e, env) {
+  if ("..." %in% names(formals(f))) nuts_no_rule(e)
+  inner <- new.env(parent = environment(f))
+  given <- as.list(match.call(f, e))[-1L]
+  for (a in setdiff(names(formals(f)), names(given))) if (!nuts_is_empty(formals(f)[[a]])) nuts_bind(a, formals(f)[[a]], inner)
+  for (a in names(given)) nuts_bind(a, given[[a]], inner, from = env)
+  nuts_value_or_size(body(f), inner)
+}
+
+# Does any of these indices have one value per row?
+nuts_by_row <- function(ix, env) any(vapply(ix, function(i) prod(nuts_shape(i, env)) > 1, NA))
 
 nuts_reads_row <- function(e, env) {
   fn <- nuts_call_name(e)
@@ -113,7 +267,7 @@ nuts_reads_row <- function(e, env) {
   if (fn == "[") {
     return(any(vapply(as.list(e)[-(1:2)], function(ix) {
       ends <- if (nuts_call_name(ix) == ":") as.list(ix)[-1L] else if (nuts_is_empty(ix)) list() else list(ix)
-      any(lengths(lapply(ends, eval, envir = env)) > 1L)
+      nuts_by_row(ends, env)
     }, logical(1))))
   }
   is.call(e) && any(vapply(as.list(e)[-1L], nuts_reads_row, logical(1), env = env))
@@ -144,12 +298,12 @@ nuts_rewrite_rows <- function(e, env, in_red = FALSE) {
 nuts_align_axes <- function(e, env, v, dims, axes) {
   if (is.name(e)) {
     nm <- as.character(e)
-    x <- get0(nm, envir = env)
-    if (!is.atomic(x) || length(x) < 2L || length(dim(x)) > 1L) return(e)
-    ax <- if (is.null(axes[[nm]]) || is.null(axes[[v]])) which(dims == length(x)) else match(axes[[nm]], axes[[v]])
+    n <- nuts_shape(e, env)
+    if (length(n) > 1L || n < 2L) return(e)
+    ax <- if (is.null(axes[[nm]]) || is.null(axes[[v]])) which(dims == n) else match(axes[[nm]], axes[[v]])
     if (length(ax) > 1L) {
-      stop(sprintf("jaba.nuts: `%s` has length %d, which fits several axes of `%s` (%s); index it or name the axes", nm, length(x),
-                   v, paste(dims, collapse = " x ")), call. = FALSE)
+      stop(sprintf("jaba.nuts: `%s` has length %d, which fits several axes of `%s` (%s); index it or name the axes", nm, n, v,
+                   paste(dims, collapse = " x ")), call. = FALSE)
     }
     return(if (length(ax) == 0L || is.na(ax)) e else call("[", e, as.vector(slice.index(array(0L, dims), ax))))
   }
@@ -167,7 +321,7 @@ nuts_row_terms <- function(e, env) {
   }
   walk <- function(e) {
     if (!nuts_reads_row(e, env)) {
-      n <- length(eval(e, envir = env))
+      n <- prod(nuts_shape(e, env))
       return(if (n == 1L) e else call("[", e, at(n)))
     }
     fn <- nuts_call_name(e)
@@ -180,19 +334,17 @@ nuts_row_terms <- function(e, env) {
       }
       for (a in open) {
         if (nuts_is_empty(ix[[a]])) {
-          e[[a + 2L]] <- at(dim(eval(e[[2L]], envir = env))[a])
+          e[[a + 2L]] <- at(nuts_shape(e[[2L]], env)[a])
         } else {
-          if (any(lengths(lapply(as.list(ix[[a]])[-1L], eval, envir = env)) > 1L)) {
+          if (nuts_by_row(as.list(ix[[a]])[-1L], env)) {
             stop(sprintf("jaba.nuts: the range must be the same in every row: %s", deparse1(e)), call. = FALSE)
           }
-          e[[a + 2L]] <- call("[", ix[[a]], at(length(eval(ix[[a]], envir = env))))
+          e[[a + 2L]] <- call("[", ix[[a]], at(nuts_shape(ix[[a]], env)))
         }
       }
       return(e)
     }
-    f <- get0(fn, envir = env, mode = "function")
-    if (is.function(f) && !is.primitive(f) &&
-        !environmentName(topenv(environment(f))) %in% c("base", "stats", "RTMB", "jaba.nuts")) {
+    if (!is.null(nuts_user_fun(fn, env))) {
       stop(sprintf("jaba.nuts: your function `%s()` inside a reduction over a row is not supported; give its result a name first: %s",
                    fn, deparse1(e)), call. = FALSE)
     }
