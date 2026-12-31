@@ -104,13 +104,16 @@ fit_graph.jaba_method_nuts <- function(method, g) {
   # Stan writes x[1] for a vector of length one
   one <- is.na(at)
   at[one] <- match(paste0(names_in(",", TRUE)[one], "[1]"), posterior::variables(draws))
-  draws <- matrix(as.numeric(draws[, , at]), ncol = length(at), dimnames = list(NULL, names_in(", ", FALSE)))
+  draws <- matrix(as.numeric(draws[, , at]), ncol = length(at), dimnames = list(NULL, names_in(",", FALSE)))
   align_info <- NULL
   if (a$align) {
     draws <- jaba.graph::align_draws(g, draws, chains = a$chains, log_post = run$lp)
     align_info <- attr(draws, "alignment")
     attr(draws, "alignment") <- NULL
   }
+  named <- jaba.graph::graph_name_elements(g, colnames(draws))
+  draws <- draws[, named$at, drop = FALSE]
+  colnames(draws) <- named$name
   arr <- array(draws, c(a$draws, a$chains, ncol(draws)), list(NULL, NULL, colnames(draws)))
   # constants, such as the diagonal of a correlation matrix, have none of these
   quick <- function(f) {
