@@ -137,3 +137,10 @@ fit_values.jaba_nuts_fit <- function(f, n = 1) {
   lapply(sample.int(nrow(f$draws), n, replace = n > nrow(f$draws)),
     function(i) nuts_flat_to_list(f$draws[i, ], f$par_shapes, f$fixed_only_vals))
 }
+
+#' @exportS3Method jaba.graph::fit_layers
+fit_layers.jaba_nuts_fit <- function(f) {
+  drawn <- setdiff(names(f$par_shapes), f$disc_latents)
+  data.frame(var = c(drawn, f$disc_latents), layer = NA_character_,
+    how = rep(c("drawn: NUTS, all together", "summed out"), c(length(drawn), length(f$disc_latents))))
+}

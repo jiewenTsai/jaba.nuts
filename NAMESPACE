@@ -6,6 +6,7 @@ export(stan_code)
 
 S3method(jaba.graph::fit_graph, jaba_method_nuts)
 S3method(jaba.graph::fit_values, jaba_nuts_fit)
+S3method(jaba.graph::fit_layers, jaba_nuts_fit)
 S3method(jaba.graph::fit_worlds, jaba_nuts_fit)
 S3method(jaba.graph::smooth_curve, jaba_nuts_fit)
 
