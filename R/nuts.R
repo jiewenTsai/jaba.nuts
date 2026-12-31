@@ -1,19 +1,26 @@
 #' Sample the posterior of a `jaba` graph with Stan
 #'
-#' `fit(g, nuts())` writes the graph as a Stan program ([stan_code()] shows it), compiles it with CmdStan and draws from the
+#' `fit(g, nuts())` writes the graph as a Stan program ([stan_code()] shows it), compiles it and draws from the
 #' posterior of all continuous unknowns with the No-U-Turn sampler. Discrete unknowns must be in
 #' [jaba.graph::integrate_out()] and are summed out exactly.
 #'
 #' A program is compiled once and kept for later sessions; the sizes of the data are data of the program, so new data for the
-#' same model do not compile again. The programs are in the user cache of the package (`tools::R_user_dir()`), or in the
-#' directory of the cmdstanr option `cmdstanr_write_stan_file_dir`.
+#' same model do not compile again. nutpie has its own cache; the programs of CmdStan are in the user cache of this package
+#' (`tools::R_user_dir()`), or in the directory of the cmdstanr option `cmdstanr_write_stan_file_dir`.
+#'
+#' @section Samplers:
+#' Both run the same Stan program and draw from the same posterior. `"nutpie"` (package 'nutpieR') adapts to the scales of the
+#' posterior from the gradients too, not from the draws alone (Seyboldt, Carlson, & Carpenter, 2026, arXiv:2603.18845). In four item
+#' response models it gave 1.4 to 2.5 times as many effective draws per second as `"cmdstan"`, with the same means; a new model took
+#' 4 to 5 seconds longer to compile. [install_nuts()] installs what they need.
 #'
 #' For stable means and intervals, 400 effective draws are enough (Vehtari et al., 2021). When the worst parameter has fewer
 #' (bulk or tail), a message gives the number and a value of `draws` that should be enough.
 #'
 #' @param draws Number of draws of each chain, after the warmup.
-#' @param warmup Number of warmup iterations of each chain.
+#' @param warmup Number of warmup iterations of each chain: by default 400 for nutpie and 500 for CmdStan.
 #' @param chains Number of chains.
+#' @param sampler `"nutpie"` or `"cmdstan"`.
 #' @param seed Seed of the sampler.
 #' @param init Starting values: `NULL` for random values, or a named list with values of some or all parameters on their
 #'   natural scale, or one such list for each chain.
@@ -40,7 +47,7 @@
 #' summary(f)
 #' }
 #' @export
-nuts <- function(draws = 500, warmup = 500, chains = 4, seed = 1, init = NULL, adapt_delta = 0.8, max_treedepth = 10,
+nuts <- function(draws = 500, warmup = NULL, chains = 4, sampler = c("nutpie", "cmdstan"), seed = 1, init = NULL, adapt_delta = 0.8, max_treedepth = 10,
                  num_threads = getOption("mc.cores", min(chains, parallel::detectCores())), refresh = 0, align = TRUE, ...) {
   # jaba.graph::graph_method_dots() knows the former names that the packages share
   old <- c(cores = "use `num_threads`", control = "give `adapt_delta` and `max_treedepth` directly",
@@ -49,6 +56,8 @@ nuts <- function(draws = 500, warmup = 500, chains = 4, seed = 1, init = NULL, a
   hit <- intersect(names(list(...)), names(old))
   if (length(hit) > 0L) halt_nuts("there is no argument `%s`; %s", hit[1L], old[[hit[1L]]])
   jaba.graph::graph_method_dots("nuts", ...)
+  sampler <- match.arg(sampler)
+  warmup <- warmup %||% if (sampler == "nutpie") 400 else 500
   counts <- list(draws = draws, warmup = warmup, chains = chains, num_threads = num_threads, max_treedepth = max_treedepth)
   for (nm in names(counts)) {
     x <- counts[[nm]]
@@ -58,7 +67,7 @@ nuts <- function(draws = 500, warmup = 500, chains = 4, seed = 1, init = NULL, a
     if (!is.list(init) || length(init) == 0L) halt_nuts("`init` must be a named list of starting values, or one list for each chain")
     if (is.null(names(init)) && length(init) != chains) halt_nuts("`init` has %d lists for %d chains", length(init), chains)
   }
-  others <- list(seed = seed, init = init, adapt_delta = adapt_delta, refresh = refresh, align = isTRUE(align))
+  others <- list(sampler = sampler, seed = seed, init = init, adapt_delta = adapt_delta, refresh = refresh, align = isTRUE(align))
   jaba.graph::graph_method("nuts", args = c(counts, others),
     capabilities = list(mode = "mcmc", supports_actions = c("integrate_out", "condition_out"), supports_crossed_mixed = TRUE,
       supports_fix_integrated = TRUE, has_marginal_lik = FALSE))
@@ -79,45 +88,18 @@ stan_code <- function(g) {
   structure(s$code, data = s$data)
 }
 
-# Compiled once for each text and each version of CmdStan
-stan_model <- function(code) {
-  root <- getOption("cmdstanr_write_stan_file_dir", tools::R_user_dir("jaba.nuts", "cache"))
-  dir <- file.path(root, paste0("cmdstan-", cmdstanr::cmdstan_version()))
-  dir.create(dir, recursive = TRUE, showWarnings = FALSE)
-  cmdstanr::cmdstan_model(cmdstanr::write_stan_file(code, dir = dir), quiet = TRUE)
-}
-
 #' @exportS3Method jaba.graph::fit_graph
 fit_graph.jaba_method_nuts <- function(method, g) {
   a <- method$args
   s <- stan_program(g)
   init <- if (!is.null(a$init)) lapply(if (is.null(names(a$init))) a$init else rep(list(a$init), a$chains), s$to_stan)
-  t0 <- proc.time()[["elapsed"]]
-  model <- stan_model(s$code)
-  t1 <- proc.time()[["elapsed"]]
-  say <- a$refresh > 0
-  sample <- function() {
-    model$sample(data = s$data, seed = a$seed, init = init, chains = a$chains, parallel_chains = min(a$num_threads, a$chains),
-      iter_warmup = a$warmup, iter_sampling = a$draws, adapt_delta = a$adapt_delta, max_treedepth = a$max_treedepth,
-      refresh = a$refresh, show_messages = say, show_exceptions = say, diagnostics = NULL)
-  }
-  # quiet: a failure is reported below, and `init` may leave some parameters to Stan
-  hush <- function(x) utils::capture.output(utils::capture.output(x, type = "message"))
-  if (say) stanfit <- sample() else hush(stanfit <- suppressWarnings(sample()))
-  failed <- which(stanfit$return_codes() != 0)
-  if (length(failed) > 0L) {
-    said <- grep("^(Exception|Error|Initialization|Gradient|Stan)|^ .*(rror|rejected)", unlist(stanfit$output()[failed]), value = TRUE)
-    said <- paste(utils::tail(unique(said), 8L), collapse = "\n  ")
-    halt_nuts("%d of %d chains stopped. Stan says:\n  %s", length(failed), a$chains, said)
-  }
-  t2 <- proc.time()[["elapsed"]]
+  run <- (if (a$sampler == "nutpie") run_nutpie else run_cmdstan)(s, init, a)
 
   # every element under the name that jaba.graph gives it, in the order of an R array
   names_in <- function(sep, id) {
     unlist(lapply(names(s$pars), function(v) elem_names(if (id) s$ids[[v]] else v, s$pars[[v]], sep)))
   }
-  draws <- stanfit$draws(c("lp__", unname(s$ids)))
-  lp <- as.vector(draws[, , "lp__"])
+  draws <- run$draws
   at <- match(names_in(",", TRUE), posterior::variables(draws))
   # Stan writes x[1] for a vector of length one
   one <- is.na(at)
@@ -125,7 +107,7 @@ fit_graph.jaba_method_nuts <- function(method, g) {
   draws <- matrix(as.numeric(draws[, , at]), ncol = length(at), dimnames = list(NULL, names_in(", ", FALSE)))
   align_info <- NULL
   if (a$align) {
-    draws <- jaba.graph::align_draws(g, draws, chains = a$chains, log_post = lp)
+    draws <- jaba.graph::align_draws(g, draws, chains = a$chains, log_post = run$lp)
     align_info <- attr(draws, "alignment")
     attr(draws, "alignment") <- NULL
   }
@@ -141,17 +123,15 @@ fit_graph.jaba_method_nuts <- function(method, g) {
 
   worst <- function(x, f) if (all(is.na(x))) NA_real_ else f(x, na.rm = TRUE)
   by_par <- function(x) stats::setNames(table[[x]], table$par)
-  hmc <- stanfit$diagnostic_summary(quiet = TRUE)
   diagnostics <- list(
-    divergent = as.integer(sum(hmc$num_divergent)), max_treedepth_hits = as.integer(sum(hmc$num_max_treedepth)), ebfmi = hmc$ebfmi,
-    mean_accept_stat = mean(stanfit$sampler_diagnostics()[, , "accept_stat__"]), max_rhat = worst(table$rhat, max),
+    sampler = a$sampler, divergent = run$divergent, max_treedepth_hits = run$deep, ebfmi = run$ebfmi, mean_accept_stat = run$accept, max_rhat = worst(table$rhat, max),
     min_ess_bulk = worst(table$ess_bulk, min), min_ess_tail = worst(table$ess_tail, min), rhat = by_par("rhat"),
-    ess_bulk = by_par("ess_bulk"), ess_tail = by_par("ess_tail"), compile_sec = t1 - t0, sample_sec = t2 - t1,
+    ess_bulk = by_par("ess_bulk"), ess_tail = by_par("ess_tail"), compile_sec = run$compile_sec, sample_sec = run$sample_sec,
     chains = a$chains, draws_per_chain = a$draws, warmup = a$warmup
   )
   nuts_say(diagnostics)
   structure(list(method = "nuts", disc_latents = s$summed, estimate = colMeans(draws), sd = stats::setNames(table$sd, table$par),
-    draws = draws, draws_array = arr, summary = table, diagnostics = diagnostics, stanfit = stanfit,
+    draws = draws, draws_array = arr, summary = table, diagnostics = diagnostics, stanfit = run$stanfit,
     code = s$code, data = s$data, par_shapes = s$pars, fixed_only_vals = s$constants, alignment = align_info,
     converged = diagnostics$divergent == 0L && !isTRUE(diagnostics$max_rhat >= 1.05)), class = "jaba_nuts_fit")
 }

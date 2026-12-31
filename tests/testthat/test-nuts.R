@@ -50,7 +50,8 @@ test_that("a regression gives named results on the natural scale, and every meth
     "jaba_nuts_fit")
   expect_error(quiet(fit(g, nuts(init = list(tau = 1)))), "`init` names `tau`")
   # a failure of Stan is an error with its text
-  expect_error(quiet(fit(g, nuts(chains = 1, init = list(sigma = -1)))), "1 of 1 chains stopped")
+  expect_error(quiet(fit(g, nuts(chains = 1, init = list(sigma = -1)))), "the sampler stopped")
+  expect_error(quiet(fit(g, nuts(sampler = "cmdstan", chains = 1, init = list(sigma = -1)))), "1 of 1 chains stopped")
 })
 
 test_that("arguments that are gone stop and say what to use", {
@@ -207,4 +208,28 @@ test_that("condition_out() draws the item parameters without the persons", {
   expect_named(coef(f), paste0("b[", 1:J, "]"))
   expect_equal(unname(coef(f)), b, tolerance = 0.5)
   expect_error(predict(f), "conditioned out")
+})
+
+test_that("both samplers give the same posterior and the same kind of fit", {
+  skip_if_not_installed("nutpieR")
+  set.seed(1)
+  d <- list(y = rnorm(40, 1, 2), N = 40)
+  m <- jaba_model({
+    mu ~ normal(0, 5)
+    sigma ~ half_normal(5)
+    y ~ normal(mu, sigma, observed = TRUE)
+  })
+  fits <- lapply(c("nutpie", "cmdstan"), \(s) quiet(fit(jaba_graph(m, d), nuts(sampler = s, draws = 1000, chains = 2, seed = 1))))
+  expect_equal(coef(fits[[1]]), coef(fits[[2]]), tolerance = 0.05)
+  expect_equal(names(fits[[1]]), names(fits[[2]]))
+  expect_equal(names(fits[[1]]$diagnostics), names(fits[[2]]$diagnostics))
+  expect_equal(fits[[1]]$diagnostics$warmup, 400)
+  expect_length(fits[[1]]$diagnostics$ebfmi, 2)
+})
+
+test_that("install_nuts() asks before it installs, and finds what is there", {
+  expect_length(nuts_missing(FALSE), as.integer(!requireNamespace("nutpieR", quietly = TRUE)) * (1L + (!nutpie_ready_made() && !nzchar(cargo_path()))))
+  skip_if_not_installed("nutpieR")
+  expect_output(works <- install_nuts(cmdstan = FALSE, ask = FALSE), "nutpie.*ready")
+  expect_equal(works, c(nutpie = TRUE))
 })

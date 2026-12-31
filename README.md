@@ -1,6 +1,6 @@
 # jaba.nuts
 
-Writes a [`jaba.graph`](https://github.com/jiewenTsai/jaba.graph) model as a readable Stan program and draws from its posterior with the No-U-Turn sampler of CmdStan.
+Writes a [`jaba.graph`](https://github.com/jiewenTsai/jaba.graph) model as a readable Stan program and draws from its posterior with the No-U-Turn sampler of [nutpie](https://github.com/pymc-devs/nutpie), or of CmdStan.
 
 Version 0.2.0. Under development, not on CRAN.
 
@@ -11,9 +11,9 @@ Version 0.2.0. Under development, not on CRAN.
 ```r
 # install.packages("remotes")
 install.packages("cmdstanr", repos = c("https://stan-dev.r-universe.dev", getOption("repos")))
-cmdstanr::install_cmdstan()
 remotes::install_github("jiewenTsai/jaba.graph")
 remotes::install_github("jiewenTsai/jaba.nuts")
+jaba.nuts::install_nuts()   # looks for nutpie, Rust and CmdStan, and installs what is missing after you agree
 ```
 
 ## Use

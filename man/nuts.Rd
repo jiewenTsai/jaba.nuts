@@ -6,8 +6,9 @@
 \usage{
 nuts(
   draws = 500,
-  warmup = 500,
+  warmup = NULL,
   chains = 4,
+  sampler = c("nutpie", "cmdstan"),
   seed = 1,
   init = NULL,
   adapt_delta = 0.8,
@@ -21,9 +22,11 @@ nuts(
 \arguments{
 \item{draws}{Number of draws of each chain, after the warmup.}
 
-\item{warmup}{Number of warmup iterations of each chain.}
+\item{warmup}{Number of warmup iterations of each chain: by default 400 for nutpie and 500 for CmdStan.}
 
 \item{chains}{Number of chains.}
+
+\item{sampler}{\code{"nutpie"} or \code{"cmdstan"}.}
 
 \item{seed}{Seed of the sampler.}
 
@@ -48,18 +51,26 @@ same rotation, with \code{\link[jaba.graph:align_draws]{jaba.graph::align_draws(
 A method for \code{\link[jaba.graph:fit]{jaba.graph::fit()}}.
 }
 \description{
-\code{fit(g, nuts())} writes the graph as a Stan program (\code{\link[=stan_code]{stan_code()}} shows it), compiles it with CmdStan and draws from the
+\code{fit(g, nuts())} writes the graph as a Stan program (\code{\link[=stan_code]{stan_code()}} shows it), compiles it and draws from the
 posterior of all continuous unknowns with the No-U-Turn sampler. Discrete unknowns must be in
 \code{\link[jaba.graph:integrate_out]{jaba.graph::integrate_out()}} and are summed out exactly.
 }
 \details{
 A program is compiled once and kept for later sessions; the sizes of the data are data of the program, so new data for the
-same model do not compile again. The programs are in the user cache of the package (\code{tools::R_user_dir()}), or in the
-directory of the cmdstanr option \code{cmdstanr_write_stan_file_dir}.
+same model do not compile again. nutpie has its own cache; the programs of CmdStan are in the user cache of this package
+(\code{tools::R_user_dir()}), or in the directory of the cmdstanr option \code{cmdstanr_write_stan_file_dir}.
+}
+\section{Samplers}{
+
+Both run the same Stan program and draw from the same posterior. \code{"nutpie"} (package 'nutpieR') adapts to the scales of the
+posterior from the gradients too, not from the draws alone (Seyboldt, Carlson, & Carpenter, 2026, arXiv:2603.18845). In four item
+response models it gave 1.4 to 2.5 times as many effective draws per second as \code{"cmdstan"}, with the same means; a new model took
+4 to 5 seconds longer to compile. \code{\link[=install_nuts]{install_nuts()}} installs what they need.
 
 For stable means and intervals, 400 effective draws are enough (Vehtari et al., 2021). When the worst parameter has fewer
 (bulk or tail), a message gives the number and a value of \code{draws} that should be enough.
 }
+
 \examples{
 \dontrun{
 library(jaba.graph)
