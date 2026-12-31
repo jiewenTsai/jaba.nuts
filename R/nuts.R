@@ -72,8 +72,10 @@ nuts <- function(draws = 500, warmup = 500, chains = 4, seed = 1, init = NULL, a
 #' @export
 stan_code <- function(g) {
   s <- stan_program(g)
-  drawn <- intersect(names(s$pars), jaba.graph::graph_with(g, "integrate_out"))
-  if (length(drawn) > 0L) halt("`%s` is integrated out in the graph, but NUTS draws it. Leave it out of integrate_out()", drawn[1L])
+  # `|> latent()` in the model only says what the variable is; integrate_out() asks for something that NUTS does not do
+  asked <- unlist(lapply(Filter(\(a) a$do == "integrate_out", g$actions), `[[`, "vars"))
+  drawn <- intersect(names(s$pars), asked)
+  if (length(drawn) > 0L) halt("`%s` is integrated out in the graph, but NUTS draws it. Take that back with undo(g, %s)", drawn[1L], drawn[1L])
   structure(s$code, data = s$data)
 }
 

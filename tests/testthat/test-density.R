@@ -241,3 +241,15 @@ test_that("multi_normal() from standard deviations and correlations", {
   d[c("z0", "row", "k")] <- list(c(0, 0, 0), 1:4, c(1, 2, 1, 1))
   expect_lt(density_gap(jaba_graph(m, d)), 1e-10)
 })
+
+test_that("latent() names a latent variable, and integrate_out() asks for what NUTS does not do", {
+  m <- jaba.graph::jaba_model({
+    b ~ normal(0, 2, dim = J)
+    theta ~ normal(0, 1, dim = N) |> latent()
+    y ~ bernoulli(logit = theta[person] - b[item]) |> manifest()
+  })
+  g <- jaba.graph::jaba_graph(m, jaba.graph::jaba_data(matrix(c(1, 0, 1, 1, 0, 1), 3, 2)))
+  expect_match(stan_code(g), "theta")
+  open <- jaba.graph::undo(g, theta)
+  expect_error(stan_code(jaba.graph::integrate_out(open, theta)), "undo(g, theta)", fixed = TRUE)
+})
