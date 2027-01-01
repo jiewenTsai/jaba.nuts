@@ -38,7 +38,8 @@ value_tr <- list(
       stats::qlogis(p)
     }
   ),
-  # 一般常數區間 (lower, upper) 雙射（支援單側 (lower, Inf)、(-Inf, upper)、雙側 (lower, upper) 與無界）
+  # Bijection for a general constant interval (lower, upper) (supports one-sided (lower, Inf) and (-Inf, upper), two-sided
+  # (lower, upper), and unbounded)
   bounds = list(
     backward = function(th, x, info) {
       sup <- info$support %||% c(-Inf, Inf)
@@ -54,9 +55,10 @@ value_tr <- list(
       ir_to_free(vals, sup)
     }
   ),
-  # ddirch 的參數（fixed 裡的機率向量）：每個節點 K 個元素只有 K - 1 個自由度。
-  # 逐元素估計時總和不受限制，dcat 又會自己正規化，估計值因此不在單純形上（實測總和 0.84）。
-  # 改用加法對數比 p = (exp(th), 1) / sum：K - 1 個參數，Jacobian 是 sum(log p)
+  # Parameters with ddirch (probability vectors in fixed): the K elements of each node have only K - 1 degrees of freedom.
+  # When estimated element by element the sum is not constrained, and dcat normalizes by itself, so the estimates are not on
+  # the simplex (a sum of 0.84 was measured).
+  # Use the additive log-ratio p = (exp(th), 1) / sum instead: K - 1 parameters, and the Jacobian is sum(log p)
   simplex = list(
     backward = function(th, x, info) {
       off <- 0
@@ -81,9 +83,10 @@ value_tr <- list(
       }))
     }
   ),
-  # 嚴格遞增有序向量（GRM / 有序 SEM 切點，或 positive = TRUE 時嚴格正且遞增 0 < x_1 < ... < x_m）：
-  # 一般 ordered：x_1 = th_1, x_k = x_{k-1} + exp(th_k) (k = 2..m)，Jacobian = sum_{k=2}^m th_k
-  # 正值 ordered（positive = TRUE）：x_1 = exp(th_1), x_k = x_{k-1} + exp(th_k)，Jacobian = sum_{k=1}^m th_k
+  # Strictly increasing ordered vector (cutpoints of GRM / ordered SEM, or strictly positive and increasing
+  # 0 < x_1 < ... < x_m when positive = TRUE):
+  # General ordered: x_1 = th_1, x_k = x_{k-1} + exp(th_k) (k = 2..m), Jacobian = sum_{k=2}^m th_k
+  # Positive ordered (positive = TRUE): x_1 = exp(th_1), x_k = x_{k-1} + exp(th_k), Jacobian = sum_{k=1}^m th_k
   ordered = list(
     backward = function(th, x, info) {
       off <- 0L
@@ -128,8 +131,9 @@ value_tr <- list(
       }))
     }
   ),
-  # 正定矩陣（dwish、dinvwish）：log-Cholesky。每個 p × p 節點 p(p + 1)/2 個參數，M = L Lᵀ，
-  # L 下三角、對角在 log 尺度。Jacobian：p log 2 + Σ_i (p − i + 2) log L_ii，和 Stan 的共變異矩陣轉換相同
+  # Positive definite matrices (dwish, dinvwish): log-Cholesky. Each p × p node has p(p + 1)/2 parameters, M = L Lᵀ,
+  # with L lower triangular and its diagonal on the log scale. Jacobian: p log 2 + Σ_i (p − i + 2) log L_ii, the same as
+  # the covariance matrix transform of Stan
   pd = list(
     backward = function(th, x, info) {
       off <- 0
