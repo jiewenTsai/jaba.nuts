@@ -101,7 +101,6 @@ stan_values <- function(p, values) {
 # Reads the graph, computes what depends on data only, and joins the lines that jaba.graph wrote for one matrix
 stan_start <- function(g) {
   tr <- jaba.graph::dsl_translate(jaba.graph::graph_marked_model(g), g$data, coords = g$coords)
-  if (!is.null(tr$cut)) halt("cut() of `%s` is not a posterior, so NUTS cannot draw it", tr$cut$vars[1L])
   data <- g$data
   data[names(tr$data)] <- tr$data
   data[names(tr$constants)] <- tr$constants
