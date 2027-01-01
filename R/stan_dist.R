@@ -205,7 +205,10 @@ stan_density <- function(d, lhs, p, cx, part = "density") {
   single <- all(vapply(x, one, NA))
   f <- function(what, at) sprintf("%s_%s(%s | %s)", ds$f, what, at, args)
   if (part != "density") {
-    if (ds$pmf || ds$f %in% c("dirichlet", "multi_normal", "multi_normal_prec", "wishart", "inv_wishart", "lkj_corr", "pc_prec")) {
+    # A density of our own has no cumulative function unless its text has one
+    own <- stan_functions[[ds$f]]
+    if (ds$pmf || (!is.null(own) && !grepl("_lccdf", own)) ||
+      ds$f %in% c("dirichlet", "multi_normal", "multi_normal_prec", "wishart", "inv_wishart", "lkj_corr")) {
       halt("censor() is not available for %s()", ds$f)
     }
     return(val(f(part, y$s)))

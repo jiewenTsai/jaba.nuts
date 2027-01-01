@@ -253,3 +253,11 @@ test_that("latent() names a latent variable, and integrate_out() asks for what N
   open <- jaba.graph::undo(g, theta)
   expect_error(stan_code(jaba.graph::integrate_out(open, theta)), "undo(g, theta)", fixed = TRUE)
 })
+
+test_that("censor() stops for a density of our own without a cumulative function", {
+  m <- jaba.graph::jaba_model({
+    s ~ half_normal(2)
+    y ~ half_t(3, s) |> censor(upper = 2) |> manifest()
+  })
+  expect_error(stan_code(jaba.graph::jaba_graph(m, list(y = c(0.5, 1, 2)))), "censor\\(\\) is not available for half_t")
+})
